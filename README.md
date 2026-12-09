@@ -75,8 +75,10 @@ wrangler d1 migrations apply github_motion_sync_db --remote
    - Motion Workspace ID: Run the workspaces.js script to get the internal ID for the Motion Workspace.
 
 ```bash
-node workspaces.js "$MOTION_API_KEY"
+MOTION_API_KEY=your_key node workspaces.js
 ```
+The script reads the key from the `MOTION_API_KEY` environment variable instead of a command-line argument, which keeps it out of `ps` output. To keep it out of your shell history as well, start the command with a space (when `HISTCONTROL=ignorespace` or `setopt HIST_IGNORE_SPACE` is set), or load it with `read -s MOTION_API_KEY && export MOTION_API_KEY`.
+
 This will output a list of your Motion Workspaces with their Name, and then their ID.  Please save the ID of the Workspace you want to use.
 
 
