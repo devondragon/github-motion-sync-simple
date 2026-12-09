@@ -274,15 +274,36 @@ describe("workspace statuses not cached", () => {
 	});
 });
 
-describe("known bugs", () => {
-	// Known bug #32: the description is built with `${issue.body}`.
-	it.fails("does not put the text \"null\" in the description when the issue body is null (#32)", async () => {
+describe("task description", () => {
+	const URL = "https://github.com/octocat/hello-world/issues/1";
+
+	async function createdDescription(payload: ReturnType<typeof issuePayload>) {
 		const motion = mockMotion();
-		const res = await sendIssueEvent(issuePayload("opened", { body: null }));
+		const res = await sendIssueEvent(payload);
 		expect(res.status).toBe(200);
 		const creates = motion.find("POST", "tasks");
 		expect(creates).toHaveLength(1);
-		expect(creates[0].body.description).not.toContain("null");
+		return creates[0].body.description;
+	}
+
+	it("does not put the text \"null\" in the description when the issue body is null (#32)", async () => {
+		const description = await createdDescription(issuePayload("opened", { body: null }));
+		expect(description).not.toContain("null");
+		expect(description).toBe(URL);
+	});
+
+	it("uses only the issue URL when the body is missing (#32)", async () => {
+		const payload = issuePayload("opened");
+		delete (payload.issue as { body?: unknown }).body;
+		expect(await createdDescription(payload)).toBe(URL);
+	});
+
+	it("uses only the issue URL when the body is empty (#32)", async () => {
+		expect(await createdDescription(issuePayload("opened", { body: "" }))).toBe(URL);
+	});
+
+	it("appends a non-empty body after a blank line", async () => {
+		expect(await createdDescription(issuePayload("opened", { body: "Steps to reproduce" }))).toBe(`${URL}\n\nSteps to reproduce`);
 	});
 });
 
