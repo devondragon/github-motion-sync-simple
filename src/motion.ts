@@ -2,6 +2,8 @@
 // and returns data. Nothing here reads or writes D1; callers decide what to do
 // with the results, including what to do when Motion reports "not found".
 
+import { errorMessage, errorStack } from './errors';
+
 export interface MotionTaskInput {
 	name: string;
 	description: string;
@@ -66,7 +68,7 @@ export async function getProject(apiKey: string, projectId: string): Promise<Mot
 
 		return response.json() as Promise<MotionProject>;
 	} catch (error) {
-		console.error("Error in getProject:", error.message, error.stack);
+		console.error("Error in getProject:", errorMessage(error), errorStack(error));
 		throw error;
 	}
 }
@@ -115,7 +117,7 @@ export async function createTask(apiKey: string, task: MotionTaskInput): Promise
 		const responseData = (await response.json()) as { id: string };
 		return responseData.id;
 	} catch (error) {
-		console.error("Error in createTask:", error.message, error.stack);
+		console.error("Error in createTask:", errorMessage(error), errorStack(error));
 		throw error;
 	}
 }
@@ -143,7 +145,7 @@ export async function updateTask(apiKey: string, taskId: string, patch: MotionTa
 		console.log(`Successfully updated Motion task with ID ${taskId}`);
 		return true;
 	} catch (error) {
-		console.error("Error in updateTask:", error.message, error.stack);
+		console.error("Error in updateTask:", errorMessage(error), errorStack(error));
 		throw error;
 	}
 }
