@@ -3,10 +3,9 @@
 	"compilerOptions": {
 		"types": [
 			"@types/node",
-			"@cloudflare/workers-types",
 			"@cloudflare/vitest-plugin/types"
 		]
 	},
-	"include": ["./**/*.ts", "../src/**/*.ts", "../vitest.config.mts"],
+	"include": ["./**/*.ts", "../src/**/*.ts", "../worker-configuration.d.ts", "../vitest.config.mts"],
 	"exclude": []
 }
