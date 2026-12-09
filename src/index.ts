@@ -48,7 +48,7 @@ async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): P
 
 		try {
 			const projectId = await getOrCreateProjectMapping(env, repoId, repoName, repoFullName, workspaceId, motionApiKey, githubUserId);
-			await syncIssueToMotion(env, issue, projectId, workspaceId, motionApiKey, githubUserId);
+			await syncIssueToMotion(env, issue, repoId, projectId, workspaceId, motionApiKey, githubUserId);
 		} catch (error) {
 			return new Response(`Error processing event: ${error.message}`, { status: 500 });
 		}

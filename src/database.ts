@@ -5,12 +5,15 @@
 // same numbers, so they match. Converting them to strings here would stop
 // lookups from matching rows that already exist.
 
+// A GitHub repo or issue ID as it arrives in the webhook payload.
+export type GitHubId = number;
+
 export interface ProjectMapping {
 	motionProjectId: string;
 }
 
 // Returns the repo's mapping row, or null if there is none.
-export async function getProjectMapping(db: D1Database, githubRepoId: string): Promise<ProjectMapping | null> {
+export async function getProjectMapping(db: D1Database, githubRepoId: GitHubId): Promise<ProjectMapping | null> {
 	try {
 		const result = await db.prepare("SELECT motion_project_id FROM repo_project_map WHERE github_repo_id = ?")
 			.bind(githubRepoId)
@@ -26,7 +29,7 @@ export async function getProjectMapping(db: D1Database, githubRepoId: string): P
 
 export async function insertProjectMapping(
 	db: D1Database,
-	githubRepoId: string,
+	githubRepoId: GitHubId,
 	githubRepoName: string,
 	githubRepoFullName: string,
 	motionProjectId: string,
@@ -45,7 +48,7 @@ export async function insertProjectMapping(
 
 export async function updateProjectMapping(
 	db: D1Database,
-	githubRepoId: string,
+	githubRepoId: GitHubId,
 	githubUserId: string,
 	motionProjectId: string
 ): Promise<void> {
@@ -60,7 +63,7 @@ export async function updateProjectMapping(
 	}
 }
 
-export async function getMotionTaskId(db: D1Database, githubIssueId: string): Promise<string | null> {
+export async function getMotionTaskId(db: D1Database, githubIssueId: GitHubId): Promise<string | null> {
 	try {
 		const result = await db.prepare("SELECT motion_task_id FROM issue_task_map WHERE github_issue_id = ?")
 			.bind(githubIssueId)
@@ -79,7 +82,7 @@ export async function getMotionTaskId(db: D1Database, githubIssueId: string): Pr
 	}
 }
 
-export async function saveTaskMapping(db: D1Database, githubIssueId: string, githubUserId: string, motionTaskId: string, githubRepoId: string): Promise<void> {
+export async function saveTaskMapping(db: D1Database, githubIssueId: GitHubId, githubUserId: string, motionTaskId: string, githubRepoId: GitHubId): Promise<void> {
 	try {
 		console.log(`Saving task mapping for GitHub issue ID: ${githubIssueId}, GitHub user ID: ${githubUserId}, Motion task ID: ${motionTaskId}, GitHub repo ID: ${githubRepoId}`);
 		// Upsert: after a 404 on the mapped task, the row for this issue and user
