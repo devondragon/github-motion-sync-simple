@@ -110,7 +110,9 @@ describe("first issue in a new repo", () => {
 });
 
 describe("later events for a mapped issue", () => {
-	it("PATCHes the existing task and creates no new task", async () => {
+	// #31: an edit sends only the name and description, so a status or project
+	// the user set in Motion is left alone.
+	it("PATCHes only the name and description on an edited event and creates no new task (#31)", async () => {
 		await seedOpenedIssue();
 		const motion = mockMotion();
 
@@ -118,18 +120,15 @@ describe("later events for a mapped issue", () => {
 
 		expect(res.status).toBe(200);
 		expect(motion.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET projects/proj_1", "PATCH tasks/task_1"]);
-		// workspaceId is stripped from PATCH bodies.
 		expect(motion.calls[1].body).toEqual({
 			name: "Found a bigger bug",
 			description: `${ISSUE_URL}\n\nMore detail`,
-			status: DEFAULT_STATUS,
-			projectId: "proj_1",
 		});
 		expect(motion.find("POST", "")).toHaveLength(0);
 		expect(await rows("issue_task_map")).toHaveLength(1);
 	});
 
-	it("sets the resolved status when the issue is closed", async () => {
+	it("PATCHes the existing task with status when the issue is closed", async () => {
 		await seedOpenedIssue();
 		const motion = mockMotion();
 
@@ -137,14 +136,25 @@ describe("later events for a mapped issue", () => {
 
 		expect(res.status).toBe(200);
 		const [patch] = motion.find("PATCH", "tasks/task_1");
-		expect(patch.body.status).toBe(RESOLVED_STATUS);
+		// workspaceId is stripped from PATCH bodies.
+		expect(patch.body).toEqual({
+			name: "Found a bug",
+			description: `${ISSUE_URL}\n\nSteps to reproduce`,
+			status: RESOLVED_STATUS,
+			projectId: "proj_1",
+		});
+		expect(motion.find("POST", "")).toHaveLength(0);
 	});
 
 	it("sets the default status again when the issue is reopened", async () => {
 		await seedOpenedIssue();
 		const motion = mockMotion();
-		await sendIssueEvent(issuePayload("reopened", { state: "open" }));
-		expect(motion.find("PATCH", "tasks/task_1")[0].body.status).toBe(DEFAULT_STATUS);
+		const res = await sendIssueEvent(issuePayload("reopened", { state: "open" }));
+		expect(res.status).toBe(200);
+		const [patch] = motion.find("PATCH", "tasks/task_1");
+		expect(patch.body.status).toBe(DEFAULT_STATUS);
+		expect(patch.body.name).toBe("Found a bug");
+		expect(patch.body.description).toBe(`${ISSUE_URL}\n\nSteps to reproduce`);
 	});
 
 	// #27: when the mapped task was deleted in Motion, the 404 fallback creates a
@@ -175,9 +185,9 @@ describe("later events for a mapped issue", () => {
 		expect(motion.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET projects/proj_1", "PATCH tasks/task_new"]);
 	});
 
-	// Known bug #31: every issues action PATCHes the task with a status, so a
-	// label change resets a task the user moved in Motion.
-	it.fails("does not reset the task status on a labeled event (#31)", async () => {
+	// #31: a label change used to PATCH the task with a status, resetting a task
+	// the user moved in Motion.
+	it("does not reset the task status on a labeled event (#31)", async () => {
 		await seedOpenedIssue();
 		const motion = mockMotion();
 
@@ -190,6 +200,96 @@ describe("later events for a mapped issue", () => {
 	});
 });
 
+// #31: only opened, edited, closed and reopened sync.
+describe("issue actions", () => {
+	for (const action of ["labeled", "deleted", "assigned"]) {
+		it(`ignores the ${action} action on a mapped issue without calling Motion or writing D1 (#31)`, async () => {
+			await seedOpenedIssue();
+			const before = {
+				repos: await rows("repo_project_map"),
+				tasks: await rows("issue_task_map"),
+				workspaces: await rows("motion_workspace"),
+			};
+			const motion = mockMotion();
+
+			const res = await sendIssueEvent(issuePayload(action));
+
+			expect(res.status).toBe(200);
+			expect(await res.text()).toBe(`Ignored action: ${action}`);
+			expect(motion.calls).toHaveLength(0);
+			expect(await rows("repo_project_map")).toEqual(before.repos);
+			expect(await rows("issue_task_map")).toEqual(before.tasks);
+			expect(await rows("motion_workspace")).toEqual(before.workspaces);
+		});
+
+		it(`creates no project or task for the ${action} action in a new repo (#31)`, async () => {
+			const motion = mockMotion();
+
+			const res = await sendIssueEvent(issuePayload(action));
+
+			expect(res.status).toBe(200);
+			expect(await res.text()).toBe(`Ignored action: ${action}`);
+			expect(motion.calls).toHaveLength(0);
+			expect(await rows("repo_project_map")).toHaveLength(0);
+			expect(await rows("issue_task_map")).toHaveLength(0);
+			expect(await rows("motion_workspace")).toHaveLength(0);
+		});
+	}
+
+	it("creates the task with a status on an edited event for an issue that is not mapped yet (#31)", async () => {
+		const motion = mockMotion();
+
+		const res = await sendIssueEvent(issuePayload("edited", { state: "closed" }));
+
+		expect(res.status).toBe(200);
+		expect(motion.find("PATCH", "")).toHaveLength(0);
+		const creates = motion.find("POST", "tasks");
+		expect(creates).toHaveLength(1);
+		expect(creates[0].body).toEqual({
+			name: "Found a bug",
+			description: `${ISSUE_URL}\n\nSteps to reproduce`,
+			status: RESOLVED_STATUS,
+			projectId: "proj_1",
+			workspaceId: WORKSPACE_ID,
+		});
+		const tasks = await rows("issue_task_map");
+		expect(tasks).toHaveLength(1);
+		expect(tasks[0]).toMatchObject({ github_issue_id: "1001.0", motion_task_id: "task_1" });
+	});
+
+	it("PATCHes the existing task with status and project on an opened event for a mapped issue", async () => {
+		await seedOpenedIssue();
+		const motion = mockMotion();
+
+		const res = await sendIssueEvent(issuePayload("opened"));
+
+		expect(res.status).toBe(200);
+		const [patch] = motion.find("PATCH", "tasks/task_1");
+		expect(patch.body).toMatchObject({ status: DEFAULT_STATUS, projectId: "proj_1" });
+		expect(motion.find("POST", "")).toHaveLength(0);
+	});
+
+	it("returns 400 when the action is missing (#31)", async () => {
+		const motion = mockMotion();
+		const { action, ...payload } = issuePayload("opened");
+
+		const res = await sendIssueEvent(payload);
+
+		expect(res.status).toBe(400);
+		expect(motion.calls).toHaveLength(0);
+		expect(await rows("repo_project_map")).toHaveLength(0);
+	});
+
+	it("returns 400 when the action is not a string (#31)", async () => {
+		const motion = mockMotion();
+
+		const res = await sendIssueEvent({ ...issuePayload("opened"), action: 7 });
+
+		expect(res.status).toBe(400);
+		expect(motion.calls).toHaveLength(0);
+	});
+});
+
 describe("project missing in Motion", () => {
 	it("creates a new project and updates the repo mapping when Motion returns 404", async () => {
 		await seedOpenedIssue();
@@ -198,7 +298,8 @@ describe("project missing in Motion", () => {
 			"POST projects": () => json({ id: "proj_new", name: REPO.name, workspaceId: WORKSPACE_ID }),
 		});
 
-		const res = await sendIssueEvent(issuePayload("edited"));
+		// edited leaves projectId alone, so use reopened, which sends it.
+		const res = await sendIssueEvent(issuePayload("reopened"));
 
 		expect(res.status).toBe(200);
 		expect(motion.calls.map((c) => `${c.method} ${c.path}`)).toEqual([

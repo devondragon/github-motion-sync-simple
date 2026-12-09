@@ -14,6 +14,15 @@ interface Issue {
 	html_url: string;
 }
 
+// The issues webhook actions that sync to Motion. Every other action (labeled,
+// assigned, deleted, transferred, ...) is ignored.
+export const SYNCED_ACTIONS = ["opened", "edited", "closed", "reopened"] as const;
+export type SyncedAction = (typeof SYNCED_ACTIONS)[number];
+
+export function isSyncedAction(action: string): action is SyncedAction {
+	return (SYNCED_ACTIONS as readonly string[]).includes(action);
+}
+
 // Returns the Motion project ID for a repo, creating the project and the
 // repo_project_map row when there is none, or replacing the project when Motion
 // no longer has it.
@@ -92,9 +101,13 @@ async function createProjectForRepo(
 	}
 }
 
-// Creates or updates the Motion task for an issue.
+// Creates or updates the Motion task for an issue. A new task always gets a
+// status from the issue state. On a mapped task, "edited" PATCHes only the name
+// and description, so a status or project the user set in Motion is kept; the
+// other actions also send the status and project.
 export async function syncIssueToMotion(
 	env: Env,
+	action: SyncedAction,
 	issue: Issue,
 	repoId: db.GitHubId,
 	projectId: string,
@@ -116,7 +129,10 @@ export async function syncIssueToMotion(
 		const motionTaskId = await db.getMotionTaskId(env.DB, issue.id);
 
 		if (motionTaskId) {
-			await updateTask(env, issue, repoId, motionTaskId, taskData, motionApiKey, githubUserId);
+			const { workspaceId: _workspaceId, ...fullPatch } = taskData;
+			const patch: motion.MotionTaskPatch =
+				action === "edited" ? { name: taskData.name, description: taskData.description } : fullPatch;
+			await updateTask(env, issue, repoId, motionTaskId, patch, taskData, motionApiKey, githubUserId);
 		} else {
 			await createTask(env, issue, repoId, taskData, motionApiKey, githubUserId);
 		}
@@ -138,18 +154,19 @@ async function createTask(
 	await db.saveTaskMapping(env.DB, issue.id, githubUserId, motionTaskId, repoId);
 }
 
-// PATCHes the task; if Motion no longer has it, creates a new one instead.
+// PATCHes the task; if Motion no longer has it, creates a new one from the full
+// task data instead.
 async function updateTask(
 	env: Env,
 	issue: Issue,
 	repoId: db.GitHubId,
 	motionTaskId: string,
+	patch: motion.MotionTaskPatch,
 	taskData: motion.MotionTaskInput,
 	motionApiKey: string,
 	githubUserId: string
 ): Promise<void> {
-	const { workspaceId, ...taskDataForPatch } = taskData;
-	const updated = await motion.updateTask(motionApiKey, motionTaskId, taskDataForPatch);
+	const updated = await motion.updateTask(motionApiKey, motionTaskId, patch);
 	if (!updated) {
 		console.warn(`Motion task with ID ${motionTaskId} not found. Attempting to create a new task instead.`);
 		// saveTaskMapping upserts, so this repoints the existing issue_task_map row.
