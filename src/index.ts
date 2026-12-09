@@ -1,4 +1,4 @@
-import { getOrCreateProjectMapping, syncIssueToMotion } from './sync';
+import { getOrCreateProjectMapping, isSyncedAction, syncIssueToMotion } from './sync';
 import { Env } from './env';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -8,7 +8,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 // Returns an error message if an issues payload lacks the fields the sync uses, or null if it is usable.
 // GitHub IDs stay numbers: existing D1 rows were written with the numeric IDs.
 function issuesPayloadError(payload: Record<string, unknown>): string | null {
-	const { repository, issue } = payload;
+	const { action, repository, issue } = payload;
+	if (typeof action !== "string") return "Missing action";
 	if (!isObject(repository)) return "Missing repository";
 	if (typeof repository.id !== "number" || typeof repository.name !== "string" || typeof repository.full_name !== "string") {
 		return "Invalid repository";
@@ -40,7 +41,10 @@ async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): P
 		const payloadError = issuesPayloadError(payload);
 		if (payloadError) return new Response(payloadError, { status: 400 });
 
-		const action = payload.action;
+		// Checked before any D1 or Motion call, so an ignored action creates no project or task.
+		const action: string = payload.action;
+		if (!isSyncedAction(action)) return new Response(`Ignored action: ${action}`, { status: 200 });
+
 		const issue = payload.issue;
 		const repoId = payload.repository.id;
 		const repoName = payload.repository.name;
@@ -48,7 +52,7 @@ async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): P
 
 		try {
 			const projectId = await getOrCreateProjectMapping(env, repoId, repoName, repoFullName, workspaceId, motionApiKey, githubUserId);
-			await syncIssueToMotion(env, issue, repoId, projectId, workspaceId, motionApiKey, githubUserId);
+			await syncIssueToMotion(env, action, issue, repoId, projectId, workspaceId, motionApiKey, githubUserId);
 		} catch (error) {
 			return new Response(`Error processing event: ${error.message}`, { status: 500 });
 		}

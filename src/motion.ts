@@ -10,8 +10,10 @@ export interface MotionTaskInput {
 	workspaceId: string;
 }
 
-// Fields sent when updating a task. Motion's PATCH body omits workspaceId.
-export type MotionTaskPatch = Omit<MotionTaskInput, "workspaceId">;
+// Fields sent when updating a task. Motion's PATCH body omits workspaceId, and
+// fields left out of the patch are not changed.
+export type MotionTaskPatch = Pick<MotionTaskInput, "name" | "description"> &
+	Partial<Pick<MotionTaskInput, "status" | "projectId">>;
 
 export interface MotionProject {
 	id: string;

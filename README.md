@@ -5,6 +5,7 @@ Effortlessly synchronize your [GitHub](https://github.com) Issues to [Motion](ht
 ## Key Features
 
 - **Seamless GitHub Issue Sync**: Automatically sync new and updated GitHub issues with Motion tasks, keeping your workflow in Motion up-to-date with GitHub’s latest changes.
+- **Which Issue Actions Sync**: Only the `opened`, `edited`, `closed`, and `reopened` actions of the `issues` event sync. `closed` sets the task to Motion's resolved status and `reopened` sets it back to the default status. `edited` updates only the task's name and description, so a status you set in Motion is kept. Other actions (labeled, assigned, deleted, transferred, and so on) are acknowledged and ignored.
 - **Project Mapping**: Each GitHub repository is mapped to a project in Motion, and the sync automatically creates a new project in Motion if it doesn’t exist.
 - **Efficient Data Handling**: Powered by Cloudflare Workers and D1 Database, ensuring low latency, high security, and minimal operational overhead.
 
