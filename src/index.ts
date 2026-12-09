@@ -29,13 +29,53 @@ async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): P
 	return new Response("Event processed", { status: 200 });
 }
 
+// Parses a hex string into bytes. Returns null if the string is not valid hex.
+function hexToBytes(hex: string): Uint8Array | null {
+	if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return null;
+	const bytes = new Uint8Array(hex.length / 2);
+	for (let i = 0; i < bytes.length; i++) {
+		bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+	}
+	return bytes;
+}
+
+// Verifies the X-Hub-Signature-256 header ("sha256=<hex>") against an HMAC-SHA256
+// of the raw request body bytes (not re-encoded text). crypto.subtle.verify compares in constant time.
+async function verifyGitHubSignature(secret: string, body: ArrayBuffer, signatureHeader: string | null): Promise<boolean> {
+	if (!signatureHeader || !signatureHeader.startsWith("sha256=")) return false;
+	const signature = hexToBytes(signatureHeader.slice("sha256=".length));
+	if (!signature) return false;
+
+	const key = await crypto.subtle.importKey(
+		"raw",
+		new TextEncoder().encode(secret),
+		{ name: "HMAC", hash: "SHA-256" },
+		false,
+		["verify"]
+	);
+	return crypto.subtle.verify("HMAC", key, signature, body);
+}
+
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		const url = new URL(request.url);
 
 		if (request.method === "POST") {
+			if (!env.GITHUB_WEBHOOK_SECRET) {
+				console.error("GITHUB_WEBHOOK_SECRET is not configured; rejecting webhook request");
+				return new Response("Server misconfigured", { status: 500 });
+			}
+
+			const body = await request.arrayBuffer();
+			const signatureValid = await verifyGitHubSignature(
+				env.GITHUB_WEBHOOK_SECRET,
+				body,
+				request.headers.get("X-Hub-Signature-256")
+			);
+			if (!signatureValid) return new Response("Invalid signature", { status: 401 });
+
 			const githubEvent = request.headers.get("X-GitHub-Event");
-			const payload = await request.json();
+			const payload = JSON.parse(new TextDecoder().decode(body));
 			return handleGitHubEvent(env, githubEvent, payload);
 		}
 		return new Response("Invalid request", { status: 400 });

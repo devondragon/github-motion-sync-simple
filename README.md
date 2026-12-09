@@ -88,6 +88,7 @@ This will output a list of your Motion Workspaces with their Name, and then thei
    - MOTION_API_KEY - The key you got in the Get Motion API Key step above
    - MOTION_WORKSPACE_ID - The ID you saved in the step above
    - GITHUB_USER_ID - your GitHub username
+   - GITHUB_WEBHOOK_SECRET - a long random string used to sign webhook payloads (for example, the output of `openssl rand -hex 32`). You will enter the same value as the webhook Secret in GitHub below. The Worker rejects every webhook request if this is not set.
 
 Push secrets to Cloudflare using `wrangler secret put $KEYNAME`
 Wrangler will prompt you to provide the secert for the key name
@@ -101,6 +102,9 @@ Wrangler will prompt you to provide the secert for the key name
    ```
    ```bash
   npx wrangler secret put GITHUB_USER_ID
+   ```
+   ```bash
+  npx wrangler secret put GITHUB_WEBHOOK_SECRET
    ```
 
 
@@ -116,8 +120,9 @@ Wrangler will prompt you to provide the secert for the key name
    1. In your GitHub repository settings, navigate to **Webhooks** and click **Add webhook**.
    2. Set the **Payload URL** to your Worker’s endpoint, e.g., `https://your-worker.example.workers.dev`.
    3.  Select **application/json** as the **Content type**.
-   4.  Choose the **Just the `issues` event** option to trigger syncs on new or updated issues.
-   5.  Save the webhook.
+   4.  Set **Secret** to the same value you stored as `GITHUB_WEBHOOK_SECRET`. GitHub uses it to sign each delivery, and the Worker returns 401 for any request whose `X-Hub-Signature-256` signature does not match.
+   5.  Choose the **Just the `issues` event** option to trigger syncs on new or updated issues.
+   6.  Save the webhook.
 
 Repeat for all Repositories whose Issues you want synced to Motion.
 
