@@ -8,11 +8,6 @@
 		"start": "wrangler dev",
 		"cf-typegen": "wrangler types"
 	},
-	"dependencies": {
-		"chanfana": "^2.0.2",
-		"hono": "^4.12.27",
-		"zod": "^3.23.8"
-	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^4.20241022.0",
 		"@types/node": "20.8.3",
