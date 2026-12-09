@@ -36,7 +36,7 @@ export async function getOrCreateProjectMapping(
 			const project = await motion.getProject(motionApiKey, mapping.motionProjectId);
 			if (!project) {
 				console.warn(`Motion project with ID ${mapping.motionProjectId} not found. Creating a new project instead.`);
-				const newProjectId = await createProject(env, repoId, repoName, workspaceId, motionApiKey);
+				const newProjectId = await createProjectForRepo(env, repoId, repoName, workspaceId, motionApiKey);
 				console.log(`Successfully created new Motion project with ID: ${newProjectId} for repoId: ${repoId}`);
 				await db.updateProjectMapping(env.DB, repoId, githubUserId, newProjectId);
 				return newProjectId;
@@ -44,7 +44,7 @@ export async function getOrCreateProjectMapping(
 			return mapping.motionProjectId;
 		} else {
 			console.log(`No existing project mapping found for repoId: ${repoId}. Creating new project in Motion.`);
-			const projectId = await createProject(env, repoId, repoName, workspaceId, motionApiKey);
+			const projectId = await createProjectForRepo(env, repoId, repoName, workspaceId, motionApiKey);
 			console.log(`Successfully created Motion project with ID: ${projectId} for repoId: ${repoId}`);
 			await db.insertProjectMapping(env.DB, repoId, repoName, repoFullName, projectId, githubUserId);
 			return projectId;
@@ -55,9 +55,26 @@ export async function getOrCreateProjectMapping(
 	}
 }
 
-// Caches the workspace's statuses in D1 if they are not cached yet, then
-// creates the Motion project. Statuses are only cached on this path (see #30).
-async function createProject(
+// Returns the workspace's statuses from D1, fetching them from Motion and
+// caching them on a miss. Throws if Motion cannot supply them, so no row is
+// written and the caller fails the event.
+export async function ensureWorkspaceData(
+	env: Env,
+	workspaceId: string,
+	motionApiKey: string
+): Promise<motion.WorkspaceStatuses> {
+	const cached = await db.getWorkspaceData(env.DB, workspaceId);
+	if (cached) return cached;
+
+	console.log(`Fetching statuses for workspace ID: ${workspaceId}`);
+	const statuses = await motion.fetchWorkspaceStatuses(motionApiKey, workspaceId);
+	await db.insertWorkspaceData(env.DB, workspaceId, statuses.defaultStatus, statuses.resolveStatus);
+	return statuses;
+}
+
+// Caches the workspace's statuses if needed, then creates the Motion project
+// for a repo.
+async function createProjectForRepo(
 	env: Env,
 	repoId: string,
 	repoName: string,
@@ -65,18 +82,11 @@ async function createProject(
 	motionApiKey: string
 ): Promise<string> {
 	try {
-		const workspaceData = await db.getWorkspaceData(env.DB, workspaceId);
-
-		if (!workspaceData) {
-			console.log(`Fetching statuses for workspace ID: ${workspaceId}`);
-			const { defaultStatus, resolveStatus } = await motion.fetchWorkspaceStatuses(motionApiKey, workspaceId);
-			await db.insertWorkspaceData(env.DB, workspaceId, defaultStatus, resolveStatus);
-		}
-
+		await ensureWorkspaceData(env, workspaceId, motionApiKey);
 		console.log(`Creating Motion project for repoId: ${repoId} in workspace ID: ${workspaceId}`);
 		return await motion.createProject(motionApiKey, repoName, workspaceId);
 	} catch (error) {
-		console.error("Error in createProject:", error);
+		console.error("Error in createProjectForRepo:", error);
 		throw error;
 	}
 }
@@ -91,9 +101,7 @@ export async function syncIssueToMotion(
 	githubUserId: string
 ): Promise<void> {
 	try {
-		const workspaceData = await db.getWorkspaceData(env.DB, workspaceId);
-		const defaultStatus = workspaceData.defaultStatus;
-		const resolvedStatus = workspaceData.resolveStatus;
+		const { defaultStatus, resolveStatus: resolvedStatus } = await ensureWorkspaceData(env, workspaceId, motionApiKey);
 
 		const taskData: motion.MotionTaskInput = {
 			name: issue.title,

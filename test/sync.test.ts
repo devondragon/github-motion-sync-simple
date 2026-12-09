@@ -13,6 +13,7 @@ import {
 	rows,
 	sendIssueEvent,
 } from "./helpers";
+import { insertWorkspaceData } from "../src/database";
 
 const ISSUE_URL = `https://github.com/${REPO.full_name}/issues/1`;
 
@@ -202,6 +203,68 @@ describe("project missing in Motion", () => {
 	});
 });
 
+// #30: a repo mapping can exist without a cached motion_workspace row, for
+// example after MOTION_WORKSPACE_ID changes.
+describe("workspace statuses not cached", () => {
+	// Bind the repo ID as a number, as the Worker does, so the lookup matches.
+	async function seedRepoMappingOnly() {
+		await env.DB.prepare(
+			"INSERT INTO repo_project_map (github_repo_id, github_repo_name, github_repo_full_name, motion_project_id, github_user_id) VALUES (?, ?, ?, ?, ?)"
+		)
+			.bind(REPO.id, REPO.name, REPO.full_name, "proj_existing", SENDER)
+			.run();
+	}
+
+	it("fetches and caches statuses when the repo is mapped but the workspace row is missing (#30)", async () => {
+		await seedRepoMappingOnly();
+		const motion = mockMotion();
+
+		const res = await sendIssueEvent(issuePayload("opened"));
+
+		expect(res.status).toBe(200);
+		expect(motion.find("GET", "statuses")).toHaveLength(1);
+		const creates = motion.find("POST", "tasks");
+		expect(creates).toHaveLength(1);
+		expect(creates[0].body.status).toBe(DEFAULT_STATUS);
+		expect(await rows("motion_workspace")).toEqual([
+			{ motion_workspace_id: WORKSPACE_ID, github_user_id: null, default_status: DEFAULT_STATUS, resolve_status: RESOLVED_STATUS },
+		]);
+	});
+
+	it("does not fetch statuses again once the workspace row is cached", async () => {
+		await seedRepoMappingOnly();
+		mockMotion();
+		expect((await sendIssueEvent(issuePayload("opened"))).status).toBe(200);
+		vi.restoreAllMocks();
+
+		const motion = mockMotion();
+		const res = await sendIssueEvent(issuePayload("edited", { title: "Still a bug" }));
+
+		expect(res.status).toBe(200);
+		expect(motion.find("GET", "statuses")).toHaveLength(0);
+	});
+
+	it("tolerates a second insert of the same workspace row", async () => {
+		await insertWorkspaceData(env.DB, WORKSPACE_ID, DEFAULT_STATUS, RESOLVED_STATUS);
+		await insertWorkspaceData(env.DB, WORKSPACE_ID, "Other", "Other");
+		expect(await rows("motion_workspace")).toEqual([
+			{ motion_workspace_id: WORKSPACE_ID, github_user_id: null, default_status: DEFAULT_STATUS, resolve_status: RESOLVED_STATUS },
+		]);
+	});
+
+	it("returns 500 and writes no workspace row when the statuses fetch fails", async () => {
+		await seedRepoMappingOnly();
+		const motion = mockMotion({ "GET statuses*": () => new Response("boom", { status: 500 }) });
+
+		const res = await sendIssueEvent(issuePayload("opened"));
+
+		expect(res.status).toBe(500);
+		expect(motion.find("POST", "tasks")).toHaveLength(0);
+		expect(await rows("motion_workspace")).toHaveLength(0);
+		expect(await rows("issue_task_map")).toHaveLength(0);
+	});
+});
+
 describe("known bugs", () => {
 	// Known bug #29: createMotionTask passes taskData.projectId as the repo ID.
 	it.fails("stores the GitHub repo ID in issue_task_map.github_repo_id (#29)", async () => {
@@ -213,25 +276,6 @@ describe("known bugs", () => {
 		const [task] = tasks;
 		// Number() accepts both "1296269" and the "1296269.0" that D1 stores today.
 		expect(Number(task.github_repo_id)).toBe(REPO.id);
-	});
-
-	// Known bug #30: syncIssueToMotion reads workspaceData without a null check,
-	// and statuses are only cached when a project is created.
-	it.fails("handles an existing repo mapping with no cached workspace row (#30)", async () => {
-		// Bind the repo ID as a number, as the Worker does, so the lookup matches.
-		await env.DB.prepare(
-			"INSERT INTO repo_project_map (github_repo_id, github_repo_name, github_repo_full_name, motion_project_id, github_user_id) VALUES (?, ?, ?, ?, ?)"
-		)
-			.bind(REPO.id, REPO.name, REPO.full_name, "proj_existing", SENDER)
-			.run();
-		const motion = mockMotion();
-
-		const res = await sendIssueEvent(issuePayload("opened"));
-
-		expect(res.status).toBe(200);
-		const creates = motion.find("POST", "tasks");
-		expect(creates).toHaveLength(1);
-		expect(creates[0].body.status).toBe(DEFAULT_STATUS);
 	});
 
 	// Known bug #32: the description is built with `${issue.body}`.
