@@ -1,10 +1,10 @@
 const https = require('https');
 
-// Get the API key from command line arguments
-const apiKey = process.argv[2];
+// Get the API key from the environment so it stays out of argv (ps output, shell history)
+const apiKey = process.env.MOTION_API_KEY;
 
 if (!apiKey) {
-    console.error("Usage: node listWorkspaces.js <Motion_API_Key>");
+    console.error("Usage: MOTION_API_KEY=<key> node workspaces.js");
     process.exit(1);
 }
 
@@ -29,6 +29,12 @@ https.get(apiEndpoint, options, (res) => {
 
     // Handle the end of the response
     res.on('end', () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+            console.error(`Error: HTTP ${res.statusCode}`);
+            console.error(data);
+            process.exit(1);
+        }
+
         try {
             const response = JSON.parse(data);
             if (!response.workspaces) {
@@ -47,4 +53,5 @@ https.get(apiEndpoint, options, (res) => {
     });
 }).on('error', (error) => {
     console.error("Request failed:", error);
+    process.exit(1);
 });
