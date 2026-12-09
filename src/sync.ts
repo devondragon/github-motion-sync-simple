@@ -7,7 +7,8 @@ import * as motion from './motion';
 
 interface Issue {
 	title: string;
-	body: string;
+	// GitHub sends null for an issue without a description; a missing body is treated the same.
+	body?: string | null;
 	state: string;
 	id: db.GitHubId;
 	html_url: string;
@@ -106,7 +107,7 @@ export async function syncIssueToMotion(
 
 		const taskData: motion.MotionTaskInput = {
 			name: issue.title,
-			description: `${issue.html_url}\n\n${issue.body}`,
+			description: issue.body ? `${issue.html_url}\n\n${issue.body}` : issue.html_url,
 			status: issue.state === "closed" ? resolvedStatus : defaultStatus,
 			projectId,
 			workspaceId,
