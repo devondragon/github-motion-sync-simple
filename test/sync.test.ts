@@ -81,9 +81,11 @@ describe("first issue in a new repo", () => {
 		expect(tasks[0]).toMatchObject({ github_issue_id: "1001.0", github_user_id: SENDER, motion_task_id: "task_1" });
 	});
 
+	// Pins the current behavior described in #29. The #29 fix makes this test
+	// fail; delete it in that fix (the it.fails test below covers the fix).
 	it("currently stores the Motion project ID in issue_task_map.github_repo_id (see #29)", async () => {
 		mockMotion();
-		await sendIssueEvent(issuePayload("opened"));
+		expect((await sendIssueEvent(issuePayload("opened"))).status).toBe(200);
 		const [task] = await rows("issue_task_map");
 		expect(task.github_repo_id).toBe("proj_1");
 	});
@@ -199,8 +201,11 @@ describe("known bugs", () => {
 	// Known bug #29: createMotionTask passes taskData.projectId as the repo ID.
 	it.fails("stores the GitHub repo ID in issue_task_map.github_repo_id (#29)", async () => {
 		mockMotion();
-		await sendIssueEvent(issuePayload("opened"));
-		const [task] = await rows("issue_task_map");
+		const res = await sendIssueEvent(issuePayload("opened"));
+		expect(res.status).toBe(200);
+		const tasks = await rows("issue_task_map");
+		expect(tasks).toHaveLength(1);
+		const [task] = tasks;
 		// Number() accepts both "1296269" and the "1296269.0" that D1 stores today.
 		expect(Number(task.github_repo_id)).toBe(REPO.id);
 	});
@@ -219,14 +224,18 @@ describe("known bugs", () => {
 		const res = await sendIssueEvent(issuePayload("opened"));
 
 		expect(res.status).toBe(200);
-		expect(motion.find("POST", "tasks")[0].body.status).toBe(DEFAULT_STATUS);
+		const creates = motion.find("POST", "tasks");
+		expect(creates).toHaveLength(1);
+		expect(creates[0].body.status).toBe(DEFAULT_STATUS);
 	});
 
 	// Known bug #32: the description is built with `${issue.body}`.
 	it.fails("does not put the text \"null\" in the description when the issue body is null (#32)", async () => {
 		const motion = mockMotion();
-		await sendIssueEvent(issuePayload("opened", { body: null }));
-		const [create] = motion.find("POST", "tasks");
-		expect(create.body.description).not.toContain("null");
+		const res = await sendIssueEvent(issuePayload("opened", { body: null }));
+		expect(res.status).toBe(200);
+		const creates = motion.find("POST", "tasks");
+		expect(creates).toHaveLength(1);
+		expect(creates[0].body.description).not.toContain("null");
 	});
 });
