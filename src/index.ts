@@ -1,5 +1,4 @@
-import { getOrCreateProjectMapping } from './database';
-import { syncIssueToMotion } from './motion';
+import { getOrCreateProjectMapping, syncIssueToMotion } from './sync';
 import { Env } from './env';
 
 async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): Promise<Response> {
