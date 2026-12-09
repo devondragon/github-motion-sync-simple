@@ -142,10 +142,9 @@ describe("later events for a mapped issue", () => {
 		expect(motion.find("PATCH", "tasks/task_1")[0].body.status).toBe(DEFAULT_STATUS);
 	});
 
-	// Known bug #27: the 404 fallback creates a new task, but saveTaskMapping is a
-	// plain INSERT that hits the primary key, so the request returns 500 and the
-	// new task is orphaned.
-	it.fails("recreates the task and updates the mapping when Motion returns 404 for the task (#27)", async () => {
+	// #27: when the mapped task was deleted in Motion, the 404 fallback creates a
+	// new task and must repoint the existing mapping row at it.
+	it("recreates the task and updates the mapping when Motion returns 404 for the task (#27)", async () => {
 		await seedOpenedIssue();
 		mockMotion({
 			"PATCH tasks/*": () => new Response("not found", { status: 404 }),
@@ -157,7 +156,13 @@ describe("later events for a mapped issue", () => {
 		expect(res.status).toBe(200);
 		const tasks = await rows("issue_task_map");
 		expect(tasks).toHaveLength(1);
-		expect(tasks[0].motion_task_id).toBe("task_new");
+		expect(tasks[0]).toMatchObject({ github_issue_id: "1001.0", github_user_id: SENDER, motion_task_id: "task_new" });
+		vi.restoreAllMocks();
+
+		// The next event PATCHes the new task and creates nothing.
+		const motion = mockMotion();
+		expect((await sendIssueEvent(issuePayload("edited", { title: "Still a bug" }))).status).toBe(200);
+		expect(motion.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET projects/proj_1", "PATCH tasks/task_new"]);
 	});
 
 	// Known bug #31: every issues action PATCHes the task with a status, so a

@@ -82,7 +82,15 @@ export async function getMotionTaskId(db: D1Database, githubIssueId: string): Pr
 export async function saveTaskMapping(db: D1Database, githubIssueId: string, githubUserId: string, motionTaskId: string, githubRepoId: string): Promise<void> {
 	try {
 		console.log(`Saving task mapping for GitHub issue ID: ${githubIssueId}, GitHub user ID: ${githubUserId}, Motion task ID: ${motionTaskId}, GitHub repo ID: ${githubRepoId}`);
-		await db.prepare("INSERT INTO issue_task_map (github_issue_id, github_user_id, motion_task_id, github_repo_id) VALUES (?, ?, ?, ?)")
+		// Upsert: after a 404 on the mapped task, the row for this issue and user
+		// already exists and must be repointed at the new task (#27).
+		await db.prepare(`
+			INSERT INTO issue_task_map (github_issue_id, github_user_id, motion_task_id, github_repo_id)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(github_issue_id, github_user_id) DO UPDATE SET
+				motion_task_id = excluded.motion_task_id,
+				github_repo_id = excluded.github_repo_id
+		`)
 			.bind(githubIssueId, githubUserId, motionTaskId, githubRepoId)
 			.run();
 		console.log(`Successfully saved task mapping for GitHub issue ID: ${githubIssueId}`);
