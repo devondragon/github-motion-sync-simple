@@ -1,6 +1,31 @@
 import { getOrCreateProjectMapping, syncIssueToMotion } from './sync';
 import { Env } from './env';
 
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Returns an error message if an issues payload lacks the fields the sync uses, or null if it is usable.
+// GitHub IDs stay numbers: existing D1 rows were written with the numeric IDs.
+function issuesPayloadError(payload: Record<string, unknown>): string | null {
+	const { repository, issue } = payload;
+	if (!isObject(repository)) return "Missing repository";
+	if (typeof repository.id !== "number" || typeof repository.name !== "string" || typeof repository.full_name !== "string") {
+		return "Invalid repository";
+	}
+	if (!isObject(issue)) return "Missing issue";
+	if (
+		typeof issue.id !== "number" ||
+		typeof issue.title !== "string" ||
+		typeof issue.state !== "string" ||
+		typeof issue.html_url !== "string" ||
+		(issue.body !== undefined && issue.body !== null && typeof issue.body !== "string")
+	) {
+		return "Invalid issue";
+	}
+	return null;
+}
+
 async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): Promise<Response> {
 	const githubUserId = payload.sender?.login;
 
@@ -12,6 +37,9 @@ async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): P
 	const workspaceId = env.MOTION_WORKSPACE_ID;
 
 	if (githubEvent === "issues") {
+		const payloadError = issuesPayloadError(payload);
+		if (payloadError) return new Response(payloadError, { status: 400 });
+
 		const action = payload.action;
 		const issue = payload.issue;
 		const repoId = payload.repository.id;
@@ -57,8 +85,6 @@ async function verifyGitHubSignature(secret: string, body: ArrayBuffer, signatur
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
-		const url = new URL(request.url);
-
 		if (request.method === "POST") {
 			if (!env.GITHUB_WEBHOOK_SECRET) {
 				console.error("GITHUB_WEBHOOK_SECRET is not configured; rejecting webhook request");
@@ -74,7 +100,13 @@ export default {
 			if (!signatureValid) return new Response("Invalid signature", { status: 401 });
 
 			const githubEvent = request.headers.get("X-GitHub-Event");
-			const payload = JSON.parse(new TextDecoder().decode(body));
+			let payload: unknown;
+			try {
+				payload = JSON.parse(new TextDecoder().decode(body));
+			} catch {
+				return new Response("Invalid JSON", { status: 400 });
+			}
+			if (!isObject(payload)) return new Response("Invalid JSON", { status: 400 });
 			return handleGitHubEvent(env, githubEvent, payload);
 		}
 		return new Response("Invalid request", { status: 400 });

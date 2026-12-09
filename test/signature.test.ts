@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { callWorker, mockMotion, sign, webhookRequest, SENDER } from "./helpers";
+import { callWorker, issuePayload, mockMotion, sign, webhookRequest, SENDER } from "./helpers";
 
 const pingPayload = (login: string | null = SENDER) => ({
 	zen: "Keep it logically awesome.",
@@ -74,11 +74,39 @@ describe("webhook signature verification", () => {
 		expect(res.status).toBe(400);
 	});
 
-	// Known bug #34: JSON.parse runs outside any try, so the handler throws
-	// instead of returning a response.
-	it.fails("returns 400 for a validly signed body that is not JSON (#34)", async () => {
+	it("returns 400 for a validly signed body that is not JSON (#34)", async () => {
+		const motion = mockMotion();
 		const body = "payload=%7B%7D";
 		const res = await callWorker(await webhookRequest(body, { event: "issues" }));
 		expect(res.status).toBe(400);
+		expect(await res.text()).toBe("Invalid JSON");
+		expect(motion.calls).toHaveLength(0);
+	});
+});
+
+describe("issues payload validation (#34)", () => {
+	it("rejects an issues event with no repository with 400 and calls no Motion API", async () => {
+		const motion = mockMotion();
+		const { repository, ...payload } = issuePayload("opened");
+		const res = await callWorker(await webhookRequest(payload, { event: "issues" }));
+		expect(res.status).toBe(400);
+		expect(motion.calls).toHaveLength(0);
+	});
+
+	it("rejects an issues event whose issue has no id with 400 and calls no Motion API", async () => {
+		const motion = mockMotion();
+		const payload = issuePayload("opened");
+		delete (payload.issue as { id?: number }).id;
+		const res = await callWorker(await webhookRequest(payload, { event: "issues" }));
+		expect(res.status).toBe(400);
+		expect(motion.calls).toHaveLength(0);
+	});
+
+	it("rejects an issues event whose issue is not an object with 400", async () => {
+		const motion = mockMotion();
+		const payload = { ...issuePayload("opened"), issue: "not-an-object" };
+		const res = await callWorker(await webhookRequest(payload, { event: "issues" }));
+		expect(res.status).toBe(400);
+		expect(motion.calls).toHaveLength(0);
 	});
 });
