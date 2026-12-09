@@ -141,8 +141,7 @@ async function updateTask(
 	const updated = await motion.updateTask(motionApiKey, motionTaskId, taskDataForPatch);
 	if (!updated) {
 		console.warn(`Motion task with ID ${motionTaskId} not found. Attempting to create a new task instead.`);
-		// Known bug #27: saveTaskMapping is a plain INSERT, so this conflicts with
-		// the existing issue_task_map row.
+		// saveTaskMapping upserts, so this repoints the existing issue_task_map row.
 		await createTask(env, issue, taskData, motionApiKey, githubUserId);
 	}
 }
