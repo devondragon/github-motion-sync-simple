@@ -1,4 +1,4 @@
-import { getOrCreateProjectMapping, isSyncedAction, syncIssueToMotion } from './sync';
+import { CreationInProgress, getOrCreateProjectMapping, isSyncedAction, syncIssueToMotion } from './sync';
 import { Env } from './env';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -54,6 +54,8 @@ async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): P
 			const projectId = await getOrCreateProjectMapping(env, repoId, repoName, repoFullName, workspaceId, motionApiKey, githubUserId);
 			await syncIssueToMotion(env, action, issue, repoId, projectId, workspaceId, motionApiKey, githubUserId);
 		} catch (error) {
+			// Another delivery is creating the Motion task or project; this event is not applied (#28).
+			if (error instanceof CreationInProgress) return new Response(error.message, { status: 202 });
 			return new Response(`Error processing event: ${error.message}`, { status: 500 });
 		}
 	}
