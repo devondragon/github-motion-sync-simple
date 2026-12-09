@@ -50,25 +50,27 @@ Coming soon!
 3. **Set Up Cloudflare Configuration**:
    Ensure your `wrangler.toml` is correctly configured with the D1 Database and Worker details.
 
-      ```toml
+   ```toml
    [[d1_databases]]
    binding = "DB"
-   database_name = "github_motion_sync-simple"
+   database_name = "github-motion-sync-simple"
    database_id = "$YOUR DB ID HERE$"
    ```
 
 
 4. **Apply Database Migrations**:
 
-Run migrations locally with:
-```bash
-wrangler d1 migrations apply github_motion_sync_db
-```
+   Run migrations locally with:
 
-For remote environment:
-```bash
-wrangler d1 migrations apply github_motion_sync_db --remote
-```
+   ```bash
+   npx wrangler d1 migrations apply github-motion-sync-simple
+   ```
+
+   For the remote environment:
+
+   ```bash
+   npx wrangler d1 migrations apply github-motion-sync-simple --remote
+   ```
 
 5. **Get Secrets**
    - Motion API Key: Login to your account on the [Motion website](https://app.usemotion.com), go to Settings, then API, then API Keys, and create an API Key.
