@@ -73,6 +73,9 @@ export async function releaseProjectClaim(db: D1Database, githubRepoId: GitHubId
 }
 
 // Stores the Motion project ID on the repo's mapping row and clears the claim.
+// It does not check that this request still holds the claim. Losing it needs a
+// takeover, which needs this request to run longer than CLAIM_STALE_MS, and the
+// Motion fetch timeouts keep a request well under that.
 export async function saveProjectMapping(
 	db: D1Database,
 	githubRepoId: GitHubId,
@@ -98,20 +101,19 @@ export async function saveProjectMapping(
 	}
 }
 
-export async function updateProjectMapping(
-	db: D1Database,
-	githubRepoId: GitHubId,
-	githubUserId: string,
-	motionProjectId: string
-): Promise<void> {
+// Turns a mapping whose Motion project was deleted back into a claim, so only
+// one request creates the replacement. Returns the claim time when this request
+// changed the row, or null when another request already did.
+export async function reclaimProject(db: D1Database, githubRepoId: GitHubId, githubUserId: string, missingProjectId: string): Promise<number | null> {
+	const now = Date.now();
 	try {
-		await db.prepare("UPDATE repo_project_map SET motion_project_id = ? WHERE github_repo_id = ? AND github_user_id = ?")
-			.bind(motionProjectId, githubRepoId, githubUserId)
+		const result = await db.prepare("UPDATE repo_project_map SET motion_project_id = NULL, claimed_at = ? WHERE github_repo_id = ? AND github_user_id = ? AND motion_project_id = ?")
+			.bind(now, githubRepoId, githubUserId, missingProjectId)
 			.run();
-		console.log(`Updated project mapping in database for repoId: ${githubRepoId} with new projectId: ${motionProjectId}`);
+		return result.meta.changes === 1 ? now : null;
 	} catch (error) {
-		console.error(`Error updating project mapping for GitHub repo ID: ${githubRepoId}`, error);
-		throw new Error("Failed to update project mapping");
+		console.error(`Error reclaiming project mapping for GitHub repo ID: ${githubRepoId}`, error);
+		throw new Error("Failed to reclaim project mapping");
 	}
 }
 
@@ -165,7 +167,26 @@ export async function releaseTaskClaim(db: D1Database, githubIssueId: GitHubId, 
 		.run();
 }
 
+// Turns a mapping whose Motion task was deleted back into a claim, so only one
+// request creates the replacement. Returns the claim time when this request
+// changed the row, or null when another request already did.
+export async function reclaimTask(db: D1Database, githubIssueId: GitHubId, githubUserId: string, missingTaskId: string): Promise<number | null> {
+	const now = Date.now();
+	try {
+		const result = await db.prepare("UPDATE issue_task_map SET motion_task_id = NULL, claimed_at = ? WHERE github_issue_id = ? AND github_user_id = ? AND motion_task_id = ?")
+			.bind(now, githubIssueId, githubUserId, missingTaskId)
+			.run();
+		return result.meta.changes === 1 ? now : null;
+	} catch (error) {
+		console.error(`Error reclaiming task mapping for GitHub issue ID: ${githubIssueId}`, error);
+		throw new Error("Failed to reclaim task mapping");
+	}
+}
+
 // Stores the Motion task ID on the issue's mapping row and clears any claim.
+// It does not check that this request still holds the claim. Losing it needs a
+// takeover, which needs this request to run longer than CLAIM_STALE_MS, and the
+// Motion fetch timeouts keep a request well under that.
 export async function saveTaskMapping(db: D1Database, githubIssueId: GitHubId, githubUserId: string, motionTaskId: string, githubRepoId: GitHubId): Promise<void> {
 	try {
 		console.log(`Saving task mapping for GitHub issue ID: ${githubIssueId}, GitHub user ID: ${githubUserId}, Motion task ID: ${motionTaskId}, GitHub repo ID: ${githubRepoId}`);

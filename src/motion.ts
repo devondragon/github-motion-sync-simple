@@ -34,6 +34,10 @@ interface StatusResponse {
 
 const motionApiEndpoint = "https://api.usemotion.com/v1/";
 
+// Each Motion request is aborted after this long, so a hung call fails the event
+// instead of holding a create claim open (#28).
+const MOTION_TIMEOUT_MS = 8000;
+
 function getHeaders(apiKey: string): HeadersInit {
 	return {
 		"X-API-Key": apiKey,
@@ -47,6 +51,7 @@ export async function getProject(apiKey: string, projectId: string): Promise<Mot
 		const response = await fetch(`${motionApiEndpoint}projects/${projectId}`, {
 			method: "GET",
 			headers: getHeaders(apiKey),
+			signal: AbortSignal.timeout(MOTION_TIMEOUT_MS),
 		});
 
 		if (!response.ok) {
@@ -72,6 +77,7 @@ export async function createProject(apiKey: string, name: string, workspaceId: s
 		const response = await fetch(`${motionApiEndpoint}projects`, {
 			method: "POST",
 			headers: getHeaders(apiKey),
+			signal: AbortSignal.timeout(MOTION_TIMEOUT_MS),
 			body: JSON.stringify({ name, workspaceId }),
 		});
 
@@ -96,6 +102,7 @@ export async function createTask(apiKey: string, task: MotionTaskInput): Promise
 		const response = await fetch(`${motionApiEndpoint}tasks`, {
 			method: "POST",
 			headers: getHeaders(apiKey),
+			signal: AbortSignal.timeout(MOTION_TIMEOUT_MS),
 			body: JSON.stringify(task),
 		});
 
@@ -119,6 +126,7 @@ export async function updateTask(apiKey: string, taskId: string, patch: MotionTa
 		const response = await fetch(`${motionApiEndpoint}tasks/${taskId}`, {
 			method: "PATCH",
 			headers: getHeaders(apiKey),
+			signal: AbortSignal.timeout(MOTION_TIMEOUT_MS),
 			body: JSON.stringify(patch),
 		});
 
@@ -146,6 +154,7 @@ export async function fetchWorkspaceStatuses(apiKey: string, workspaceId: string
 		const response = await fetch(`${motionApiEndpoint}statuses?workspaceId=${workspaceId}`, {
 			method: "GET",
 			headers: getHeaders(apiKey),
+			signal: AbortSignal.timeout(MOTION_TIMEOUT_MS),
 		});
 
 		if (!response.ok) {

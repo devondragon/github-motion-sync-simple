@@ -12,17 +12,23 @@ import {
 	resetDatabase,
 	rows,
 	sendIssueEvent,
+	type RecordedCall,
 } from "./helpers";
 import { insertWorkspaceData } from "../src/database";
+import { claimWait } from "../src/sync";
 
 const ISSUE_URL = `https://github.com/${REPO.full_name}/issues/1`;
+const defaultClaimWait = claimWait.wait;
 
 beforeEach(async () => {
 	await resetDatabase();
+	// A request that loses a claim polls the mapping; tests do not sleep.
+	claimWait.wait = async () => {};
 });
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	claimWait.wait = defaultClaimWait;
 });
 
 // Runs an "opened" event against an empty database so the repo, project and
@@ -491,32 +497,49 @@ describe("concurrent deliveries (#28)", () => {
 		return { promise, resolve };
 	}
 
-	// Sends the payloads at the same time while the given Motion create route is
-	// held open. The route is released once every request has reached it or one
-	// request has responded, so the loser has had its chance to run first and a
-	// missing claim shows up as a second create instead of a deadlock.
-	async function race(route: "POST tasks" | "POST projects", payloads: unknown[]) {
+	// Holds a Motion route open until `gate` is released. The gate opens when a
+	// second request reaches the route (no claim stopped it), when a request that
+	// lost a claim starts waiting for the winner, or when any request responds.
+	// A request that lost a claim waits until some request has responded, which
+	// is the winner, so the outcome does not depend on timing.
+	function holdRoute(route: string, respond: (call: RecordedCall, n: number) => Response) {
 		const gate = deferred();
+		const firstArrival = deferred();
+		const anyDone = deferred();
 		let arrivals = 0;
-		const motion = mockMotion({
-			[route]: async (call) => {
-				const n = ++arrivals;
-				if (n === payloads.length) gate.resolve();
-				await gate.promise;
-				return route === "POST tasks"
-					? json({ id: `task_${n}` })
-					: json({ id: `proj_${n}`, name: call.body.name, workspaceId: WORKSPACE_ID });
-			},
-		});
-		const responses = await Promise.all(
-			payloads.map((p) =>
-				sendIssueEvent(p).then((res) => {
-					gate.resolve();
-					return res;
-				})
-			)
+		claimWait.wait = async () => {
+			gate.resolve();
+			await anyDone.promise;
+		};
+		const handler = async (call: RecordedCall) => {
+			const n = ++arrivals;
+			if (n === 1) firstArrival.resolve();
+			if (n === 2) gate.resolve();
+			await gate.promise;
+			return respond(call, n);
+		};
+		const send = (payload: unknown) =>
+			sendIssueEvent(payload).then((res) => {
+				gate.resolve();
+				anyDone.resolve();
+				return res;
+			});
+		return { route, handler, firstArrival, send };
+	}
+
+	// Sends `first`, and once it is inside the given Motion create call (holding
+	// the claim), sends `second` for the same issue or repo.
+	async function race(route: "POST tasks" | "POST projects", first: unknown, second: unknown) {
+		const held = holdRoute(route, (call, n) =>
+			route === "POST tasks"
+				? json({ id: `task_${n}` })
+				: json({ id: `proj_${n}`, name: call.body.name, workspaceId: WORKSPACE_ID })
 		);
-		return { motion, statuses: responses.map((r) => r.status).sort() };
+		const motion = mockMotion({ [route]: held.handler });
+		const firstResponse = held.send(first);
+		await held.firstArrival.promise;
+		const responses = await Promise.all([firstResponse, held.send(second)]);
+		return { motion, statuses: responses.map((r) => r.status) };
 	}
 
 	async function seedRepoAndWorkspace() {
@@ -544,34 +567,86 @@ describe("concurrent deliveries (#28)", () => {
 			.run();
 	}
 
-	it("creates one Motion task for two simultaneous events on a new issue", async () => {
+	it("creates one Motion task for opened and closed arriving together, and the task ends closed", async () => {
 		await seedRepoAndWorkspace();
 
-		const { motion, statuses } = await race("POST tasks", [
-			issuePayload("opened"),
-			issuePayload("edited", { title: "Found a bug (edited)" }),
-		]);
+		const { motion, statuses } = await race("POST tasks", issuePayload("opened"), issuePayload("closed", { state: "closed" }));
 
-		expect(statuses).toEqual([200, 202]);
-		expect(motion.find("POST", "tasks")).toHaveLength(1);
+		expect(statuses).toEqual([200, 200]);
+		const creates = motion.find("POST", "tasks");
+		expect(creates).toHaveLength(1);
+		expect(creates[0].body.status).toBe(DEFAULT_STATUS);
+		const patches = motion.find("PATCH", "tasks/");
+		expect(patches.map((c) => c.path)).toEqual(["tasks/task_1"]);
+		expect(patches[0].body.status).toBe(RESOLVED_STATUS);
 		const tasks = await rows("issue_task_map");
 		expect(tasks).toHaveLength(1);
 		expect(tasks[0]).toMatchObject({ github_issue_id: "1001.0", github_user_id: SENDER, motion_task_id: "task_1", claimed_at: null });
 	});
 
-	it("creates one Motion project for the first two issues in a new repo", async () => {
-		const { motion, statuses } = await race("POST projects", [
+	it("creates one Motion project and both tasks for the first two issues in a new repo", async () => {
+		const { motion, statuses } = await race(
+			"POST projects",
 			issuePayload("opened", { id: 1001, number: 1 }),
-			issuePayload("opened", { id: 1002, number: 2 }),
-		]);
+			issuePayload("opened", { id: 1002, number: 2 })
+		);
 
-		expect(statuses).toEqual([200, 202]);
+		expect(statuses).toEqual([200, 200]);
 		expect(motion.find("POST", "projects")).toHaveLength(1);
-		expect(motion.find("POST", "tasks")).toHaveLength(1);
+		const creates = motion.find("POST", "tasks");
+		expect(creates).toHaveLength(2);
+		expect(creates.map((c) => c.body.projectId)).toEqual(["proj_1", "proj_1"]);
 		const repos = await rows("repo_project_map");
 		expect(repos).toHaveLength(1);
 		expect(repos[0]).toMatchObject({ motion_project_id: "proj_1", claimed_at: null });
-		expect(await rows("issue_task_map")).toHaveLength(1);
+		const tasks = await env.DB.prepare("SELECT github_issue_id, motion_task_id FROM issue_task_map ORDER BY github_issue_id").all();
+		expect(tasks.results.map((t) => t.github_issue_id)).toEqual(["1001.0", "1002.0"]);
+	});
+
+	it("creates one replacement task when two events both find the mapped task deleted in Motion", async () => {
+		await seedOpenedIssue();
+		// Both requests are held at the PATCH that returns 404, so both have read
+		// the old task ID before either one claims the mapping again.
+		const held = holdRoute("PATCH tasks/task_1", () => new Response("not found", { status: 404 }));
+		const motion = mockMotion({
+			[held.route]: held.handler,
+			"POST tasks": () => json({ id: "task_new" }),
+		});
+
+		const responses = await Promise.all([
+			held.send(issuePayload("edited", { title: "First edit" })),
+			held.send(issuePayload("edited", { title: "Second edit" })),
+		]);
+
+		expect(responses.map((r) => r.status)).toEqual([200, 200]);
+		expect(motion.find("POST", "tasks")).toHaveLength(1);
+		expect(motion.find("PATCH", "tasks/task_new")).toHaveLength(1);
+		const tasks = await rows("issue_task_map");
+		expect(tasks).toHaveLength(1);
+		expect(tasks[0]).toMatchObject({ motion_task_id: "task_new", claimed_at: null });
+	});
+
+	it("creates one replacement project when two events both find the mapped project deleted in Motion", async () => {
+		await seedOpenedIssue();
+		const held = holdRoute("GET projects/proj_1", () => new Response("not found", { status: 404 }));
+		const motion = mockMotion({
+			[held.route]: held.handler,
+			"POST projects": () => json({ id: "proj_new", name: REPO.name, workspaceId: WORKSPACE_ID }),
+		});
+
+		const responses = await Promise.all([
+			held.send(issuePayload("reopened")),
+			held.send(issuePayload("reopened")),
+		]);
+
+		expect(responses.map((r) => r.status)).toEqual([200, 200]);
+		expect(motion.find("POST", "projects")).toHaveLength(1);
+		const patches = motion.find("PATCH", "tasks/task_1");
+		expect(patches).toHaveLength(2);
+		expect(patches.map((c) => c.body.projectId)).toEqual(["proj_new", "proj_new"]);
+		const repos = await rows("repo_project_map");
+		expect(repos).toHaveLength(1);
+		expect(repos[0]).toMatchObject({ motion_project_id: "proj_new", claimed_at: null });
 	});
 
 	it("returns 202 without calling Motion while another request is creating the task", async () => {

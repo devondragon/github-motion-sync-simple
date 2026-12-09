@@ -129,6 +129,14 @@ Repeat for all Repositories whose Issues you want synced to Motion.
 
 DONE!
 
+### Upgrading
+
+Apply new database migrations to the remote database before deploying new Worker code, because the code can depend on columns a migration adds. `npm run deploy` does both in that order:
+
+```bash
+npm run deploy   # wrangler d1 migrations apply DB --remote && wrangler deploy
+```
+
 
 ## 403s?
 
