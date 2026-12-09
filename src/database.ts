@@ -122,11 +122,14 @@ export async function getWorkspaceData(db: D1Database, workspaceId: string): Pro
 	}
 }
 
+// Leaves an existing row alone, so two events that miss the cache at the same
+// time do not fail on the primary key.
 export async function insertWorkspaceData(db: D1Database, workspaceId: string, defaultStatus: string, resolveStatus: string): Promise<void> {
 	try {
 		await db.prepare(`
 			INSERT INTO motion_workspace (motion_workspace_id, default_status, resolve_status)
 			VALUES (?, ?, ?)
+			ON CONFLICT(motion_workspace_id) DO NOTHING
 		`)
 			.bind(workspaceId, defaultStatus, resolveStatus)
 			.run();
