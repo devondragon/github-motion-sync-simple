@@ -153,7 +153,20 @@ We welcome contributions! Please follow these steps:
 
 - Keep code modular, following the structure laid out in `src/`.
 - Add comments where necessary, and ensure functions are well-documented.
-- Run tests and check compatibility with the latest versions of Node and `wrangler`.
+- Run `npm test` and `npm run typecheck` before opening a pull request. CI runs both on every pull request, along with a generated-types check and a dry-run bundle.
+
+### Development
+
+```bash
+npm ci              # install dependencies
+npm test            # Vitest in the Workers runtime, with local D1 and mocked Motion API calls
+npm run typecheck   # tsc over src/ and test/
+npm run cf-typegen  # regenerate worker-configuration.d.ts after changing wrangler.toml
+```
+
+`src/` typechecks against `worker-configuration.d.ts`, the runtime types `wrangler types` generates for the compatibility date and flags in `wrangler.toml`, so Node globals such as `Buffer` fail typecheck unless the runtime provides them. CI fails if the file is out of date. Secrets are declared in `src/env.ts`; `wrangler types` also reads a local `.dev.vars`, so move that file aside when regenerating or CI's check will fail.
+
+Tests live in `test/`. They sign webhook requests with a test secret and apply the migrations in `migrations/` to a local D1 database. Tests marked `it.fails` describe the correct behavior for known open bugs; when a fix lands, change them to `it`.
 
 ## License
 

@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - name: Check generated Worker types are up to date
+        run: npx wrangler types --check
+      - run: npm run typecheck
+      - run: npm test
+      - name: Bundle the Worker
+        run: npx wrangler deploy --dry-run --outdir /tmp/dryrun

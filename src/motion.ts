@@ -177,7 +177,7 @@ export async function createMotionProject(
 			console.log(`Fetching statuses for workspace ID: ${workspaceId}`);
 			const { defaultStatus, resolveStatus } = await fetchWorkspaceStatuses(workspaceId, motionApiKey);
 			await insertWorkspaceData(env, workspaceId, defaultStatus, resolveStatus);
-			workspaceData = { default_status: defaultStatus, resolve_status: resolveStatus };
+			workspaceData = { defaultStatus, resolveStatus };
 		}
 
 		console.log(`Creating Motion project for repoId: ${repoId} in workspace ID: ${workspaceId}`);
