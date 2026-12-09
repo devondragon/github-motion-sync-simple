@@ -82,13 +82,17 @@ describe("first issue in a new repo", () => {
 		expect(tasks[0]).toMatchObject({ github_issue_id: "1001.0", github_user_id: SENDER, motion_task_id: "task_1" });
 	});
 
-	// Pins the current behavior described in #29. The #29 fix makes this test
-	// fail; delete it in that fix (the it.fails test below covers the fix).
-	it("currently stores the Motion project ID in issue_task_map.github_repo_id (see #29)", async () => {
+	// #29: github_repo_id holds the GitHub repo ID, bound as the same JS number
+	// as repo_project_map.github_repo_id, so both columns store "<n>.0".
+	it("stores the GitHub repo ID in issue_task_map.github_repo_id (#29)", async () => {
 		mockMotion();
-		expect((await sendIssueEvent(issuePayload("opened"))).status).toBe(200);
-		const [task] = await rows("issue_task_map");
-		expect(task.github_repo_id).toBe("proj_1");
+		const res = await sendIssueEvent(issuePayload("opened"));
+		expect(res.status).toBe(200);
+		const tasks = await rows("issue_task_map");
+		expect(tasks).toHaveLength(1);
+		const [mapping] = await rows("repo_project_map");
+		expect(tasks[0].github_repo_id).toBe(`${REPO.id}.0`);
+		expect(tasks[0].github_repo_id).toBe(mapping.github_repo_id);
 	});
 
 	it("creates a new issue that is already closed with the resolved status", async () => {
@@ -157,7 +161,12 @@ describe("later events for a mapped issue", () => {
 		expect(res.status).toBe(200);
 		const tasks = await rows("issue_task_map");
 		expect(tasks).toHaveLength(1);
-		expect(tasks[0]).toMatchObject({ github_issue_id: "1001.0", github_user_id: SENDER, motion_task_id: "task_new" });
+		expect(tasks[0]).toMatchObject({
+			github_issue_id: "1001.0",
+			github_user_id: SENDER,
+			motion_task_id: "task_new",
+			github_repo_id: `${REPO.id}.0`,
+		});
 		vi.restoreAllMocks();
 
 		// The next event PATCHes the new task and creates nothing.
@@ -266,18 +275,6 @@ describe("workspace statuses not cached", () => {
 });
 
 describe("known bugs", () => {
-	// Known bug #29: createMotionTask passes taskData.projectId as the repo ID.
-	it.fails("stores the GitHub repo ID in issue_task_map.github_repo_id (#29)", async () => {
-		mockMotion();
-		const res = await sendIssueEvent(issuePayload("opened"));
-		expect(res.status).toBe(200);
-		const tasks = await rows("issue_task_map");
-		expect(tasks).toHaveLength(1);
-		const [task] = tasks;
-		// Number() accepts both "1296269" and the "1296269.0" that D1 stores today.
-		expect(Number(task.github_repo_id)).toBe(REPO.id);
-	});
-
 	// Known bug #32: the description is built with `${issue.body}`.
 	it.fails("does not put the text \"null\" in the description when the issue body is null (#32)", async () => {
 		const motion = mockMotion();
@@ -286,5 +283,74 @@ describe("known bugs", () => {
 		const creates = motion.find("POST", "tasks");
 		expect(creates).toHaveLength(1);
 		expect(creates[0].body.description).not.toContain("null");
+	});
+});
+
+// #29: migration 0002 repairs rows written before the fix. The setup file has
+// already applied every migration to the empty database, so this runs the
+// 0002 statements again after seeding.
+describe("migration 0002 (issue_task_map.github_repo_id repair)", () => {
+	async function runMigration0002() {
+		const migration = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0002_"));
+		expect(migration).toBeDefined();
+		for (const query of migration.queries) {
+			await env.DB.prepare(query).run();
+		}
+	}
+
+	async function seed() {
+		const insertRepo = env.DB.prepare(
+			"INSERT INTO repo_project_map (github_repo_id, github_repo_name, github_repo_full_name, motion_project_id, github_user_id) VALUES (?, ?, ?, ?, ?)"
+		);
+		const insertTask = env.DB.prepare(
+			"INSERT INTO issue_task_map (github_issue_id, github_user_id, motion_task_id, github_repo_id) VALUES (?, ?, ?, ?)"
+		);
+		// Bind GitHub IDs as numbers, as the Worker does.
+		await env.DB.batch([
+			insertRepo.bind(REPO.id, REPO.name, REPO.full_name, "proj_1", SENDER),
+			insertRepo.bind(2002, "other", "octocat/other", "proj_2", SENDER),
+			// Written before the fix: holds the Motion project ID.
+			insertTask.bind(1001, SENDER, "task_1", "proj_1"),
+			// Already correct.
+			insertTask.bind(1002, SENDER, "task_2", 2002),
+			// No repo mapping has this project.
+			insertTask.bind(1003, SENDER, "task_3", "proj_unknown"),
+			// Same project ID, but no repo mapping for this user.
+			insertTask.bind(1004, "someone-else", "task_4", "proj_1"),
+		]);
+	}
+
+	it("replaces the Motion project ID with the GitHub repo ID and leaves other rows alone", async () => {
+		await seed();
+		const reposBefore = await rows("repo_project_map");
+
+		await runMigration0002();
+
+		const tasks = await env.DB.prepare("SELECT github_issue_id, github_user_id, github_repo_id FROM issue_task_map ORDER BY github_issue_id").all();
+		expect(tasks.results).toEqual([
+			{ github_issue_id: "1001.0", github_user_id: SENDER, github_repo_id: `${REPO.id}.0` },
+			{ github_issue_id: "1002.0", github_user_id: SENDER, github_repo_id: "2002.0" },
+			{ github_issue_id: "1003.0", github_user_id: SENDER, github_repo_id: "proj_unknown" },
+			{ github_issue_id: "1004.0", github_user_id: "someone-else", github_repo_id: "proj_1" },
+		]);
+		expect(await rows("repo_project_map")).toEqual(reposBefore);
+	});
+
+	it("changes nothing when run a second time", async () => {
+		await seed();
+		await runMigration0002();
+		const tasksAfterFirst = await rows("issue_task_map");
+
+		await runMigration0002();
+
+		expect(await rows("issue_task_map")).toEqual(tasksAfterFirst);
+	});
+
+	it("leaves a repaired row matching what the Worker looks up and writes", async () => {
+		await seed();
+		await runMigration0002();
+		const [mapping] = (await rows("repo_project_map")).filter((r) => r.motion_project_id === "proj_1");
+		const fixed = await env.DB.prepare("SELECT github_repo_id FROM issue_task_map WHERE github_issue_id = ?").bind(1001).first();
+		expect(fixed.github_repo_id).toBe(mapping.github_repo_id);
 	});
 });

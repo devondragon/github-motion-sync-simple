@@ -9,7 +9,7 @@ interface Issue {
 	title: string;
 	body: string;
 	state: string;
-	id: string;
+	id: db.GitHubId;
 	html_url: string;
 }
 
@@ -18,7 +18,7 @@ interface Issue {
 // no longer has it.
 export async function getOrCreateProjectMapping(
 	env: Env,
-	repoId: string,
+	repoId: db.GitHubId,
 	repoName: string,
 	repoFullName: string,
 	workspaceId: string,
@@ -76,7 +76,7 @@ export async function ensureWorkspaceData(
 // for a repo.
 async function createProjectForRepo(
 	env: Env,
-	repoId: string,
+	repoId: db.GitHubId,
 	repoName: string,
 	workspaceId: string,
 	motionApiKey: string
@@ -95,6 +95,7 @@ async function createProjectForRepo(
 export async function syncIssueToMotion(
 	env: Env,
 	issue: Issue,
+	repoId: db.GitHubId,
 	projectId: string,
 	workspaceId: string,
 	motionApiKey: string,
@@ -114,9 +115,9 @@ export async function syncIssueToMotion(
 		const motionTaskId = await db.getMotionTaskId(env.DB, issue.id);
 
 		if (motionTaskId) {
-			await updateTask(env, issue, motionTaskId, taskData, motionApiKey, githubUserId);
+			await updateTask(env, issue, repoId, motionTaskId, taskData, motionApiKey, githubUserId);
 		} else {
-			await createTask(env, issue, taskData, motionApiKey, githubUserId);
+			await createTask(env, issue, repoId, taskData, motionApiKey, githubUserId);
 		}
 	} catch (error) {
 		console.error("Error in syncIssueToMotion:", error.message, error.stack);
@@ -127,19 +128,20 @@ export async function syncIssueToMotion(
 async function createTask(
 	env: Env,
 	issue: Issue,
+	repoId: db.GitHubId,
 	taskData: motion.MotionTaskInput,
 	motionApiKey: string,
 	githubUserId: string
 ): Promise<void> {
 	const motionTaskId = await motion.createTask(motionApiKey, taskData);
-	// Known bug #29: passes the Motion project ID as the GitHub repo ID.
-	await db.saveTaskMapping(env.DB, issue.id, githubUserId, motionTaskId, taskData.projectId);
+	await db.saveTaskMapping(env.DB, issue.id, githubUserId, motionTaskId, repoId);
 }
 
 // PATCHes the task; if Motion no longer has it, creates a new one instead.
 async function updateTask(
 	env: Env,
 	issue: Issue,
+	repoId: db.GitHubId,
 	motionTaskId: string,
 	taskData: motion.MotionTaskInput,
 	motionApiKey: string,
@@ -150,6 +152,6 @@ async function updateTask(
 	if (!updated) {
 		console.warn(`Motion task with ID ${motionTaskId} not found. Attempting to create a new task instead.`);
 		// saveTaskMapping upserts, so this repoints the existing issue_task_map row.
-		await createTask(env, issue, taskData, motionApiKey, githubUserId);
+		await createTask(env, issue, repoId, taskData, motionApiKey, githubUserId);
 	}
 }
