@@ -23,9 +23,26 @@ export function isSyncedAction(action: string): action is SyncedAction {
 	return (SYNCED_ACTIONS as readonly string[]).includes(action);
 }
 
+// Thrown when another request holds the claim to create the Motion task or
+// project this event needs (#28). The handler answers 202 and calls Motion no
+// further for the event.
+export class CreationInProgress extends Error {}
+
+// Runs after a Motion create failed: drops this request's claim so a later
+// event can try again. A failure here is logged, and the create error is the
+// one the caller rethrows.
+async function releaseClaim(release: () => Promise<void>): Promise<void> {
+	try {
+		await release();
+	} catch (error) {
+		console.error("Failed to release claim after a Motion create failed", error);
+	}
+}
+
 // Returns the Motion project ID for a repo, creating the project and the
 // repo_project_map row when there is none, or replacing the project when Motion
-// no longer has it.
+// no longer has it. Throws CreationInProgress when another request is creating
+// the project.
 export async function getOrCreateProjectMapping(
 	env: Env,
 	repoId: db.GitHubId,
@@ -53,13 +70,28 @@ export async function getOrCreateProjectMapping(
 			}
 			return mapping.motionProjectId;
 		} else {
-			console.log(`No existing project mapping found for repoId: ${repoId}. Creating new project in Motion.`);
-			const projectId = await createProjectForRepo(env, repoId, repoName, workspaceId, motionApiKey);
+			console.log(`No existing project mapping found for repoId: ${repoId}. Claiming it before creating a project in Motion.`);
+			const claimedAt = await db.claimProject(env.DB, repoId, repoName, repoFullName, githubUserId);
+			if (claimedAt === null) {
+				// Another request mapped the repo since the lookup, or is creating the project now.
+				const current = await db.getProjectMapping(env.DB, repoId);
+				if (current) return current.motionProjectId;
+				throw new CreationInProgress("Project creation in progress");
+			}
+
+			let projectId: string;
+			try {
+				projectId = await createProjectForRepo(env, repoId, repoName, workspaceId, motionApiKey);
+			} catch (error) {
+				await releaseClaim(() => db.releaseProjectClaim(env.DB, repoId, githubUserId, claimedAt));
+				throw error;
+			}
 			console.log(`Successfully created Motion project with ID: ${projectId} for repoId: ${repoId}`);
-			await db.insertProjectMapping(env.DB, repoId, repoName, repoFullName, projectId, githubUserId);
+			await db.saveProjectMapping(env.DB, repoId, repoName, repoFullName, projectId, githubUserId);
 			return projectId;
 		}
 	} catch (error) {
+		if (error instanceof CreationInProgress) throw error;
 		console.error(`Error handling project mapping for repoId: ${repoId}, workspaceId: ${workspaceId}`, error);
 		throw new Error("Failed to get or create project mapping");
 	}
@@ -126,18 +158,37 @@ export async function syncIssueToMotion(
 			workspaceId,
 		};
 
-		const motionTaskId = await db.getMotionTaskId(env.DB, issue.id);
+		const { workspaceId: _workspaceId, ...fullPatch } = taskData;
+		const patch: motion.MotionTaskPatch =
+			action === "edited" ? { name: taskData.name, description: taskData.description } : fullPatch;
 
+		const motionTaskId = await db.getMotionTaskId(env.DB, issue.id);
 		if (motionTaskId) {
-			const { workspaceId: _workspaceId, ...fullPatch } = taskData;
-			const patch: motion.MotionTaskPatch =
-				action === "edited" ? { name: taskData.name, description: taskData.description } : fullPatch;
 			await updateTask(env, issue, repoId, motionTaskId, patch, taskData, motionApiKey, githubUserId);
-		} else {
-			await createTask(env, issue, repoId, taskData, motionApiKey, githubUserId);
+			return;
 		}
+
+		// Claim the mapping before creating, so a concurrent event for the same
+		// issue does not create a second task (#28).
+		const claimedAt = await db.claimTask(env.DB, issue.id, githubUserId, repoId);
+		if (claimedAt === null) {
+			// Another request mapped the issue since the lookup, or is creating the task now.
+			const current = await db.getMotionTaskId(env.DB, issue.id);
+			if (!current) throw new CreationInProgress("Task creation in progress");
+			await updateTask(env, issue, repoId, current, patch, taskData, motionApiKey, githubUserId);
+			return;
+		}
+
+		let newTaskId: string;
+		try {
+			newTaskId = await motion.createTask(motionApiKey, taskData);
+		} catch (error) {
+			await releaseClaim(() => db.releaseTaskClaim(env.DB, issue.id, githubUserId, claimedAt));
+			throw error;
+		}
+		await db.saveTaskMapping(env.DB, issue.id, githubUserId, newTaskId, repoId);
 	} catch (error) {
-		console.error("Error in syncIssueToMotion:", error.message, error.stack);
+		if (!(error instanceof CreationInProgress)) console.error("Error in syncIssueToMotion:", error.message, error.stack);
 		throw error;
 	}
 }
