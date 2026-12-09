@@ -1,15 +1,8 @@
-import { Env } from './env';
-import { getMotionTaskId, saveTaskMapping, getWorkspaceData, insertWorkspaceData } from './database';
+// Motion REST API client. Each function takes the API key and plain arguments
+// and returns data. Nothing here reads or writes D1; callers decide what to do
+// with the results, including what to do when Motion reports "not found".
 
-interface Issue {
-	title: string;
-	body: string;
-	state: string;
-	id: string;
-	html_url: string;
-}
-
-interface TaskData {
+export interface MotionTaskInput {
 	name: string;
 	description: string;
 	status: string;
@@ -17,10 +10,18 @@ interface TaskData {
 	workspaceId: string;
 }
 
-interface ProjectResponse {
+// Fields sent when updating a task. Motion's PATCH body omits workspaceId.
+export type MotionTaskPatch = Omit<MotionTaskInput, "workspaceId">;
+
+export interface MotionProject {
 	id: string;
 	name: string;
 	workspaceId: string;
+}
+
+export interface WorkspaceStatuses {
+	defaultStatus: string;
+	resolveStatus: string;
 }
 
 interface StatusResponse {
@@ -38,52 +39,62 @@ function getHeaders(apiKey: string): HeadersInit {
 	};
 }
 
-export async function syncIssueToMotion(
-	env: Env,
-	issue: Issue,
-	projectId: string,
-	workspaceId: string,
-	motionApiKey: string,
-	githubUserId: string
-): Promise<void> {
+// Returns the project, or null when Motion responds 404.
+export async function getProject(apiKey: string, projectId: string): Promise<MotionProject | null> {
 	try {
-		const workspaceData = await getWorkspaceData(env, workspaceId);
-		const defaultStatus = workspaceData.defaultStatus;
-		const resolvedStatus = workspaceData.resolveStatus;
+		const response = await fetch(`${motionApiEndpoint}projects/${projectId}`, {
+			method: "GET",
+			headers: getHeaders(apiKey),
+		});
 
-		const taskData: TaskData = {
-			name: issue.title,
-			description: `${issue.html_url}\n\n${issue.body}`,
-			status: issue.state === "closed" ? resolvedStatus : defaultStatus,
-			projectId,
-			workspaceId,
-		};
-
-		const motionTaskId = await getMotionTaskId(env, issue.id);
-
-		if (motionTaskId) {
-			await updateMotionTask(env, issue, motionTaskId, taskData, motionApiKey, githubUserId);
-		} else {
-			await createMotionTask(env, issue, taskData, motionApiKey, githubUserId);
+		if (!response.ok) {
+			const errorText = await response.text();
+			if (response.status === 404) {
+				console.warn(`Motion project with ID ${projectId} not found.`);
+				return null;
+			}
+			console.error(`Failed to fetch Motion project. Status: ${response.status}, Response: ${errorText}`);
+			throw new Error("Failed to fetch Motion project");
 		}
+
+		return response.json() as Promise<MotionProject>;
 	} catch (error) {
-		console.error("Error in syncIssueToMotion:", error.message, error.stack);
+		console.error("Error in getProject:", error.message, error.stack);
 		throw error;
 	}
 }
 
-async function createMotionTask(
-	env: Env,
-	issue: Issue,
-	taskData: TaskData,
-	motionApiKey: string,
-	githubUserId: string
-): Promise<void> {
+// Creates a project and returns its ID.
+export async function createProject(apiKey: string, name: string, workspaceId: string): Promise<string> {
+	try {
+		const response = await fetch(`${motionApiEndpoint}projects`, {
+			method: "POST",
+			headers: getHeaders(apiKey),
+			body: JSON.stringify({ name, workspaceId }),
+		});
+
+		if (!response.ok) {
+			const errorText = await response.text();
+			console.error(`Failed to create Motion project. Status: ${response.status}, Response: ${errorText}`);
+			throw new Error("Failed to create Motion project");
+		}
+
+		const data = (await response.json()) as MotionProject;
+		console.log(`Created Motion project with ID: ${data.id}`);
+		return data.id;
+	} catch (error) {
+		console.error("Error in createProject:", error);
+		throw error;
+	}
+}
+
+// Creates a task and returns its ID.
+export async function createTask(apiKey: string, task: MotionTaskInput): Promise<string> {
 	try {
 		const response = await fetch(`${motionApiEndpoint}tasks`, {
 			method: "POST",
-			headers: getHeaders(motionApiKey),
-			body: JSON.stringify(taskData),
+			headers: getHeaders(apiKey),
+			body: JSON.stringify(task),
 		});
 
 		if (!response.ok) {
@@ -93,123 +104,46 @@ async function createMotionTask(
 		}
 
 		const responseData = (await response.json()) as { id: string };
-		await saveTaskMapping(env, issue.id, githubUserId, responseData.id, taskData.projectId);
+		return responseData.id;
 	} catch (error) {
-		console.error("Error in createMotionTask:", error.message, error.stack);
+		console.error("Error in createTask:", error.message, error.stack);
 		throw error;
 	}
 }
 
-export async function getProject(
-	projectId: string,
-	motionApiKey: string
-): Promise<ProjectResponse | null> {
+// Updates a task. Returns true when updated, false when Motion responds 404.
+export async function updateTask(apiKey: string, taskId: string, patch: MotionTaskPatch): Promise<boolean> {
 	try {
-		const response = await fetch(`${motionApiEndpoint}projects/${projectId}`, {
-			method: "GET",
-			headers: getHeaders(motionApiKey),
-		});
-
-		if (!response.ok) {
-			const errorText = await response.text();
-			if (response.status === 404) {
-				console.warn(`Motion project with ID ${projectId} not found.`);
-				return null;
-			} else {
-				console.error(`Failed to fetch Motion project. Status: ${response.status}, Response: ${errorText}`);
-				throw new Error("Failed to fetch Motion project");
-			}
-		}
-
-		return response.json() as Promise<ProjectResponse>;
-	} catch (error) {
-		console.error("Error in getProject:", error.message, error.stack);
-		throw error;
-	}
-}
-
-async function updateMotionTask(
-	env: Env,
-	issue: Issue,
-	motionTaskId: string,
-	taskData: TaskData,
-	motionApiKey: string,
-	githubUserId: string
-): Promise<void> {
-	try {
-		const { workspaceId, ...taskDataForPatch } = taskData;
-
-		const response = await fetch(`${motionApiEndpoint}tasks/${motionTaskId}`, {
+		const response = await fetch(`${motionApiEndpoint}tasks/${taskId}`, {
 			method: "PATCH",
-			headers: getHeaders(motionApiKey),
-			body: JSON.stringify(taskDataForPatch),
+			headers: getHeaders(apiKey),
+			body: JSON.stringify(patch),
 		});
 
 		if (!response.ok) {
 			const errorText = await response.text();
 			console.error(`Failed to update Motion task. Status: ${response.status}, Response: ${errorText}`);
 			if (response.status === 404) {
-				console.warn(`Motion task with ID ${motionTaskId} not found. Attempting to create a new task instead.`);
-				await createMotionTask(env, issue, taskData, motionApiKey, githubUserId);
-				return;
+				console.warn(`Motion task with ID ${taskId} not found.`);
+				return false;
 			}
-			throw new Error(`Failed to update Motion task with ID ${motionTaskId}`);
+			throw new Error(`Failed to update Motion task with ID ${taskId}`);
 		}
 
-		console.log(`Successfully updated Motion task with ID ${motionTaskId}`);
+		console.log(`Successfully updated Motion task with ID ${taskId}`);
+		return true;
 	} catch (error) {
-		console.error("Error in updateMotionTask:", error.message, error.stack);
+		console.error("Error in updateTask:", error.message, error.stack);
 		throw error;
 	}
 }
 
-export async function createMotionProject(
-	env: Env,
-	repoId: string,
-	repoName: string,
-	workspaceId: string,
-	motionApiKey: string
-): Promise<string> {
-	try {
-		let workspaceData = await getWorkspaceData(env, workspaceId);
-
-		if (!workspaceData) {
-			console.log(`Fetching statuses for workspace ID: ${workspaceId}`);
-			const { defaultStatus, resolveStatus } = await fetchWorkspaceStatuses(workspaceId, motionApiKey);
-			await insertWorkspaceData(env, workspaceId, defaultStatus, resolveStatus);
-			workspaceData = { defaultStatus, resolveStatus };
-		}
-
-		console.log(`Creating Motion project for repoId: ${repoId} in workspace ID: ${workspaceId}`);
-		const response = await fetch(`${motionApiEndpoint}projects`, {
-			method: "POST",
-			headers: getHeaders(motionApiKey),
-			body: JSON.stringify({ name: repoName, workspaceId }),
-		});
-
-		if (!response.ok) {
-			const errorText = await response.text();
-			console.error(`Failed to create Motion project. Status: ${response.status}, Response: ${errorText}`);
-			throw new Error("Failed to create Motion project");
-		}
-
-		const data = (await response.json()) as ProjectResponse;
-		console.log(`Created Motion project with ID: ${data.id}`);
-		return data.id;
-	} catch (error) {
-		console.error("Error in createMotionProject:", error);
-		throw error;
-	}
-}
-
-async function fetchWorkspaceStatuses(
-	workspaceId: string,
-	motionApiKey: string
-): Promise<{ defaultStatus: string; resolveStatus: string }> {
+// Returns the names of the workspace's default and resolved statuses.
+export async function fetchWorkspaceStatuses(apiKey: string, workspaceId: string): Promise<WorkspaceStatuses> {
 	try {
 		const response = await fetch(`${motionApiEndpoint}statuses?workspaceId=${workspaceId}`, {
 			method: "GET",
-			headers: getHeaders(motionApiKey),
+			headers: getHeaders(apiKey),
 		});
 
 		if (!response.ok) {

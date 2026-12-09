@@ -1,60 +1,68 @@
-import { createMotionProject, getProject } from './motion';
-import { Env } from './env';
+// D1 access for the three mapping tables. Nothing here calls the Motion API.
+//
+// GitHub IDs arrive from the webhook payload as JS numbers and are bound as-is.
+// D1 stores them as REAL in the TEXT columns ("1296269.0"), and lookups bind the
+// same numbers, so they match. Converting them to strings here would stop
+// lookups from matching rows that already exist.
 
-export async function getOrCreateProjectMapping(
-	env: Env,
-	repoId: string,
-	repoName: string,
-	repoFullName: string,
-	workspaceId: string,
-	motionApiKey: string,
-	githubUserId: string
-): Promise<string> {
-	console.log(`Starting project mapping for repoId: ${repoId}, repoName: ${repoName}, workspaceId: ${workspaceId}`);
+export interface ProjectMapping {
+	motionProjectId: string;
+}
 
+// Returns the repo's mapping row, or null if there is none.
+export async function getProjectMapping(db: D1Database, githubRepoId: string): Promise<ProjectMapping | null> {
 	try {
-		const projectRecord = await env.DB.prepare("SELECT motion_project_id FROM repo_project_map WHERE github_repo_id = ?")
-			.bind(repoId)
+		const result = await db.prepare("SELECT motion_project_id FROM repo_project_map WHERE github_repo_id = ?")
+			.bind(githubRepoId)
 			.first();
 
-		if (projectRecord) {
-			console.log(`Found existing project mapping for repoId: ${repoId} with projectId: ${projectRecord.motion_project_id}`);
-			// Check to see if the project still exists in Motion
-			const project = await getProject(projectRecord.motion_project_id as string, motionApiKey);
-			if (!project) {
-				console.warn(`Motion project with ID ${projectRecord.motion_project_id} not found. Creating a new project instead.`);
-				const newProjectId = await createMotionProject(env, repoId, repoName, workspaceId, motionApiKey);
-				console.log(`Successfully created new Motion project with ID: ${newProjectId} for repoId: ${repoId}`);
-
-				await env.DB.prepare("UPDATE repo_project_map SET motion_project_id = ? WHERE github_repo_id = ? AND github_user_id = ?")
-					.bind(newProjectId, repoId, githubUserId)
-					.run();
-
-				console.log(`Updated project mapping in database for repoId: ${repoId} with new projectId: ${newProjectId}`);
-				return newProjectId;
-			}
-			return projectRecord.motion_project_id as string;
-		} else {
-			console.log(`No existing project mapping found for repoId: ${repoId}. Creating new project in Motion.`);
-			const projectId = await createMotionProject(env, repoId, repoName, workspaceId, motionApiKey);
-			console.log(`Successfully created Motion project with ID: ${projectId} for repoId: ${repoId}`);
-
-			await env.DB.prepare("INSERT INTO repo_project_map (github_repo_id, github_repo_name, github_repo_full_name, motion_project_id, github_user_id) VALUES (?, ?, ?, ?, ?)")
-				.bind(repoId, repoName, repoFullName, projectId, githubUserId)
-				.run();
-
-			console.log(`Inserted new project mapping into database for repoId: ${repoId} with projectId: ${projectId}`);
-			return projectId;
-		}
+		if (!result) return null;
+		return { motionProjectId: result.motion_project_id as string };
 	} catch (error) {
-		console.error(`Error handling project mapping for repoId: ${repoId}, workspaceId: ${workspaceId}`, error);
-		throw new Error("Failed to get or create project mapping");
+		console.error(`Error fetching project mapping for GitHub repo ID: ${githubRepoId}`, error);
+		throw new Error("Failed to fetch project mapping");
 	}
 }
 
-export async function getMotionTaskId(env: Env, githubIssueId: string): Promise<string | null> {
+export async function insertProjectMapping(
+	db: D1Database,
+	githubRepoId: string,
+	githubRepoName: string,
+	githubRepoFullName: string,
+	motionProjectId: string,
+	githubUserId: string
+): Promise<void> {
 	try {
-		const result = await env.DB.prepare("SELECT motion_task_id FROM issue_task_map WHERE github_issue_id = ?")
+		await db.prepare("INSERT INTO repo_project_map (github_repo_id, github_repo_name, github_repo_full_name, motion_project_id, github_user_id) VALUES (?, ?, ?, ?, ?)")
+			.bind(githubRepoId, githubRepoName, githubRepoFullName, motionProjectId, githubUserId)
+			.run();
+		console.log(`Inserted new project mapping into database for repoId: ${githubRepoId} with projectId: ${motionProjectId}`);
+	} catch (error) {
+		console.error(`Error inserting project mapping for GitHub repo ID: ${githubRepoId}`, error);
+		throw new Error("Failed to insert project mapping");
+	}
+}
+
+export async function updateProjectMapping(
+	db: D1Database,
+	githubRepoId: string,
+	githubUserId: string,
+	motionProjectId: string
+): Promise<void> {
+	try {
+		await db.prepare("UPDATE repo_project_map SET motion_project_id = ? WHERE github_repo_id = ? AND github_user_id = ?")
+			.bind(motionProjectId, githubRepoId, githubUserId)
+			.run();
+		console.log(`Updated project mapping in database for repoId: ${githubRepoId} with new projectId: ${motionProjectId}`);
+	} catch (error) {
+		console.error(`Error updating project mapping for GitHub repo ID: ${githubRepoId}`, error);
+		throw new Error("Failed to update project mapping");
+	}
+}
+
+export async function getMotionTaskId(db: D1Database, githubIssueId: string): Promise<string | null> {
+	try {
+		const result = await db.prepare("SELECT motion_task_id FROM issue_task_map WHERE github_issue_id = ?")
 			.bind(githubIssueId)
 			.first();
 
@@ -71,10 +79,10 @@ export async function getMotionTaskId(env: Env, githubIssueId: string): Promise<
 	}
 }
 
-export async function saveTaskMapping(env: Env, githubIssueId: string, githubUserId: string, motionTaskId: string, githubRepoId: string): Promise<void> {
+export async function saveTaskMapping(db: D1Database, githubIssueId: string, githubUserId: string, motionTaskId: string, githubRepoId: string): Promise<void> {
 	try {
 		console.log(`Saving task mapping for GitHub issue ID: ${githubIssueId}, GitHub user ID: ${githubUserId}, Motion task ID: ${motionTaskId}, GitHub repo ID: ${githubRepoId}`);
-		await env.DB.prepare("INSERT INTO issue_task_map (github_issue_id, github_user_id, motion_task_id, github_repo_id) VALUES (?, ?, ?, ?)")
+		await db.prepare("INSERT INTO issue_task_map (github_issue_id, github_user_id, motion_task_id, github_repo_id) VALUES (?, ?, ?, ?)")
 			.bind(githubIssueId, githubUserId, motionTaskId, githubRepoId)
 			.run();
 		console.log(`Successfully saved task mapping for GitHub issue ID: ${githubIssueId}`);
@@ -84,10 +92,9 @@ export async function saveTaskMapping(env: Env, githubIssueId: string, githubUse
 	}
 }
 
-
-export async function getWorkspaceData(env: Env, workspaceId: string): Promise<{ defaultStatus: string; resolveStatus: string } | null> {
+export async function getWorkspaceData(db: D1Database, workspaceId: string): Promise<{ defaultStatus: string; resolveStatus: string } | null> {
 	try {
-		const result = await env.DB.prepare("SELECT default_status, resolve_status FROM motion_workspace WHERE motion_workspace_id = ?")
+		const result = await db.prepare("SELECT default_status, resolve_status FROM motion_workspace WHERE motion_workspace_id = ?")
 			.bind(workspaceId)
 			.first();
 
@@ -107,10 +114,9 @@ export async function getWorkspaceData(env: Env, workspaceId: string): Promise<{
 	}
 }
 
-
-export async function insertWorkspaceData(env: Env, workspaceId: string, defaultStatus: string, resolveStatus: string): Promise<void> {
+export async function insertWorkspaceData(db: D1Database, workspaceId: string, defaultStatus: string, resolveStatus: string): Promise<void> {
 	try {
-		await env.DB.prepare(`
+		await db.prepare(`
 			INSERT INTO motion_workspace (motion_workspace_id, default_status, resolve_status)
 			VALUES (?, ?, ?)
 		`)
