@@ -4,8 +4,9 @@
 import { Env } from './env';
 import * as db from './database';
 import * as motion from './motion';
+import { errorMessage, errorStack } from './errors';
 
-interface Issue {
+export interface Issue {
 	title: string;
 	// GitHub sends null for an issue without a description; a missing body is treated the same.
 	body?: string | null;
@@ -196,7 +197,7 @@ export async function syncIssueToMotion(
 		}
 		await createClaimedTask(task, claimedAt);
 	} catch (error) {
-		if (!(error instanceof CreationInProgress)) console.error("Error in syncIssueToMotion:", error.message, error.stack);
+		if (!(error instanceof CreationInProgress)) console.error("Error in syncIssueToMotion:", errorMessage(error), errorStack(error));
 		throw error;
 	}
 }

@@ -1,34 +1,60 @@
-import { CreationInProgress, getOrCreateProjectMapping, isSyncedAction, syncIssueToMotion } from './sync';
+import { CreationInProgress, getOrCreateProjectMapping, isSyncedAction, Issue, syncIssueToMotion } from './sync';
+import { GitHubId } from './database';
 import { Env } from './env';
+import { errorMessage } from './errors';
+
+// The parts of a GitHub webhook payload the sync reads. GitHub IDs stay numbers:
+// existing D1 rows were written with the numeric IDs.
+interface Repository {
+	id: GitHubId;
+	name: string;
+	full_name: string;
+}
+
+interface IssuesPayload {
+	action: string;
+	repository: Repository;
+	issue: Issue;
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Returns an error message if an issues payload lacks the fields the sync uses, or null if it is usable.
-// GitHub IDs stay numbers: existing D1 rows were written with the numeric IDs.
-function issuesPayloadError(payload: Record<string, unknown>): string | null {
+function isRepository(value: Record<string, unknown>): value is Record<string, unknown> & Repository {
+	return typeof value.id === "number" && typeof value.name === "string" && typeof value.full_name === "string";
+}
+
+function isIssue(value: Record<string, unknown>): value is Record<string, unknown> & Issue {
+	return (
+		typeof value.id === "number" &&
+		typeof value.title === "string" &&
+		typeof value.state === "string" &&
+		typeof value.html_url === "string" &&
+		(value.body === undefined || value.body === null || typeof value.body === "string")
+	);
+}
+
+// Returns the sender's login, or null if the payload has none.
+function senderLogin(payload: Record<string, unknown>): string | null {
+	const { sender } = payload;
+	if (!isObject(sender) || typeof sender.login !== "string" || !sender.login) return null;
+	return sender.login;
+}
+
+// Returns the typed payload, or an error message if it lacks the fields the sync uses.
+function parseIssuesPayload(payload: Record<string, unknown>): IssuesPayload | string {
 	const { action, repository, issue } = payload;
 	if (typeof action !== "string") return "Missing action";
 	if (!isObject(repository)) return "Missing repository";
-	if (typeof repository.id !== "number" || typeof repository.name !== "string" || typeof repository.full_name !== "string") {
-		return "Invalid repository";
-	}
+	if (!isRepository(repository)) return "Invalid repository";
 	if (!isObject(issue)) return "Missing issue";
-	if (
-		typeof issue.id !== "number" ||
-		typeof issue.title !== "string" ||
-		typeof issue.state !== "string" ||
-		typeof issue.html_url !== "string" ||
-		(issue.body !== undefined && issue.body !== null && typeof issue.body !== "string")
-	) {
-		return "Invalid issue";
-	}
-	return null;
+	if (!isIssue(issue)) return "Invalid issue";
+	return { action, repository, issue };
 }
 
-async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): Promise<Response> {
-	const githubUserId = payload.sender?.login;
+async function handleGitHubEvent(env: Env, githubEvent: string | null, payload: Record<string, unknown>): Promise<Response> {
+	const githubUserId = senderLogin(payload);
 
 	if (!githubUserId) return new Response("Sender not found", { status: 400 });
 	// Currently we will reject issues from any user other than the one specified in the environment
@@ -38,17 +64,16 @@ async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): P
 	const workspaceId = env.MOTION_WORKSPACE_ID;
 
 	if (githubEvent === "issues") {
-		const payloadError = issuesPayloadError(payload);
-		if (payloadError) return new Response(payloadError, { status: 400 });
+		const parsed = parseIssuesPayload(payload);
+		if (typeof parsed === "string") return new Response(parsed, { status: 400 });
 
 		// Checked before any D1 or Motion call, so an ignored action creates no project or task.
-		const action: string = payload.action;
+		const { action, issue, repository } = parsed;
 		if (!isSyncedAction(action)) return new Response(`Ignored action: ${action}`, { status: 200 });
 
-		const issue = payload.issue;
-		const repoId = payload.repository.id;
-		const repoName = payload.repository.name;
-		const repoFullName = payload.repository.full_name;
+		const repoId = repository.id;
+		const repoName = repository.name;
+		const repoFullName = repository.full_name;
 
 		try {
 			const projectId = await getOrCreateProjectMapping(env, repoId, repoName, repoFullName, workspaceId, motionApiKey, githubUserId);
@@ -56,7 +81,7 @@ async function handleGitHubEvent(env: Env, githubEvent: string, payload: any): P
 		} catch (error) {
 			// Another delivery is creating the Motion task or project; this event is not applied (#28).
 			if (error instanceof CreationInProgress) return new Response(error.message, { status: 202 });
-			return new Response(`Error processing event: ${error.message}`, { status: 500 });
+			return new Response(`Error processing event: ${errorMessage(error)}`, { status: 500 });
 		}
 	}
 	return new Response("Event processed", { status: 200 });

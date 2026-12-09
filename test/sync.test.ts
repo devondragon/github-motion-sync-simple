@@ -422,6 +422,7 @@ describe("migration 0002 (issue_task_map.github_repo_id repair)", () => {
 	async function runMigration0002() {
 		const migration = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0002_"));
 		expect(migration).toBeDefined();
+		if (!migration) throw new Error("Migration 0002 not found");
 		for (const query of migration.queries) {
 			await env.DB.prepare(query).run();
 		}
@@ -480,7 +481,7 @@ describe("migration 0002 (issue_task_map.github_repo_id repair)", () => {
 		await runMigration0002();
 		const [mapping] = (await rows("repo_project_map")).filter((r) => r.motion_project_id === "proj_1");
 		const fixed = await env.DB.prepare("SELECT github_repo_id FROM issue_task_map WHERE github_issue_id = ?").bind(1001).first();
-		expect(fixed.github_repo_id).toBe(mapping.github_repo_id);
+		expect(fixed?.github_repo_id).toBe(mapping.github_repo_id);
 	});
 });
 
