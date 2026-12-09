@@ -603,6 +603,33 @@ describe("concurrent deliveries (#28)", () => {
 		expect(tasks.results.map((t) => t.github_issue_id)).toEqual(["1001.0", "1002.0"]);
 	});
 
+	it("returns 202 to a waiting loser and leaves no claim when the winner's task create fails", async () => {
+		await seedRepoAndWorkspace();
+		const held = holdRoute("POST tasks", () => new Response("boom", { status: 500 }));
+		const motion = mockMotion({ [held.route]: held.handler });
+
+		const winner = held.send(issuePayload("opened"));
+		await held.firstArrival.promise;
+		// The loser loses the claim, starts polling (which opens the gate), and
+		// polls until the winner has responded.
+		const loser = held.send(issuePayload("closed", { state: "closed" }));
+		const [winnerRes, loserRes] = await Promise.all([winner, loser]);
+
+		expect(winnerRes.status).toBe(500);
+		expect(loserRes.status).toBe(202);
+		expect(motion.find("POST", "tasks")).toHaveLength(1);
+		expect(motion.find("PATCH", "")).toHaveLength(0);
+		expect(await rows("issue_task_map")).toHaveLength(0);
+		vi.restoreAllMocks();
+
+		const next = mockMotion();
+		expect((await sendIssueEvent(issuePayload("edited"))).status).toBe(200);
+		expect(next.find("POST", "tasks")).toHaveLength(1);
+		const tasks = await rows("issue_task_map");
+		expect(tasks).toHaveLength(1);
+		expect(tasks[0]).toMatchObject({ motion_task_id: "task_1", claimed_at: null });
+	});
+
 	it("creates one replacement task when two events both find the mapped task deleted in Motion", async () => {
 		await seedOpenedIssue();
 		// Both requests are held at the PATCH that returns 404, so both have read
